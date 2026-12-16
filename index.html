@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>業務シフト</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css?v=0.1.1">
+</head>
+<body>
+<header class="top" id="top">
+  <button type="button" class="hb menu" id="menu" aria-controls="side" aria-expanded="false" aria-label="目次" title="目次">☰<span class="mid"> 目次</span></button>
+  <div class="navs">
+    <button type="button" class="hb" id="back" disabled title="ひとつ前に見ていた所へ戻る" aria-label="ひとつ前に戻る">←<span class="mid"> <span class="long">ひとつ前に</span>戻る</span></button>
+    <button type="button" class="hb" id="toTop" title="いちばん上へ" aria-label="↑ TOP">↑<span class="mid"> TOP</span></button>
+    <button type="button" class="hb toguide" id="toGuide" hidden>← <span class="long">利用ガイドに</span>戻る</button>
+  </div>
+  <div class="name"><span class="mark" aria-hidden="true"></span>業務シフト</div>
+  <div class="hs" id="hs" hidden>
+    <label class="hsearch"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5" fill="none" stroke="#64748b" stroke-width="1.8"/><path d="M10.3 10.3 15 15" stroke="#64748b" stroke-width="1.8" stroke-linecap="round"/></svg><input id="q" type="search" maxlength="60" placeholder="人・作業・画面を探す" aria-label="人・作業・画面を探す（ひらがな・カタカナ・ローマ字でも）" autocomplete="off" aria-controls="sres" aria-expanded="false"></label>
+    <div class="sres" id="sres" role="listbox" aria-label="探した結果" hidden></div>
+  </div>
+  <div class="hright">
+    <span class="savest" id="save" role="status" aria-live="polite"></span>
+    <span class="who" id="who"></span>
+    <button type="button" class="hb" id="logout" hidden>ログアウト</button>
+    <button type="button" class="hb guidebtn" id="guideBtn" aria-haspopup="dialog" title="利用ガイド">？<span class="mid"> 利用ガイド</span></button>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="side" id="side" aria-label="画面の目次">
+    <h2>画面</h2>
+    <div class="tree" id="tree"></div>
+    <h2 id="partsH">この画面の中</h2>
+    <div class="parts" id="parts"></div>
+    <div class="palette" id="palette" hidden>
+      <h2>作業の札</h2>
+      <p class="tip">帯の上へ持っていって離す＝そこから1時間を塗る。押して選んでから帯をなぞる＝なぞった所を塗る。</p>
+      <div class="chips" id="chips"></div>
+    </div>
+    <p class="ver" id="verLine"></p>
+  </nav>
+
+  <main id="main">
+    <section class="login" id="loginBox" hidden>
+      <h2>業務シフト</h2>
+      <p>会社の Google のアカウントでログインします。</p>
+      <div id="accounts"></div>
+      <p class="err" id="loginErr" role="alert"></p>
+    </section>
+    <p class="loading" id="loading" hidden><span class="spin" aria-hidden="true"></span><span id="loadingText">読み込み中…</span></p>
+
+    <!-- 1 シフトを作る -->
+    <section class="scr" id="scr-shift" hidden aria-labelledby="h-shift">
+      <h2 class="vh" id="h-shift">シフトを作る</h2>
+      <div class="band" id="band">
+        <div class="brow">
+          <label class="fld"><span>店</span><select id="store" aria-label="店"></select></label>
+          <div class="week" role="group" aria-label="週">
+            <button type="button" class="ib" id="wPrev" aria-label="前の週">◀</button>
+            <span class="wl" id="wLabel"></span>
+            <button type="button" class="ib" id="wNext" aria-label="次の週">▶</button>
+          </div>
+          <div class="days" id="days" role="tablist" aria-label="曜日（帯をここへ持っていくと、その日へ動く）"></div>
+        </div>
+        <div class="brow">
+          <div class="seg" id="views" role="radiogroup" aria-label="見る形">
+            <button type="button" role="radio" data-v="reg">レジだけ</button>
+            <button type="button" role="radio" data-v="all">全部の作業</button>
+            <button type="button" role="radio" data-v="each">作業ごとの必要と入る</button>
+          </div>
+          <div class="acts" id="acts">
+            <button type="button" class="btn pri" id="propose">提案を出す</button>
+            <button type="button" class="btn" id="undo" disabled title="元に戻す（Ctrl+Z）">↶ 元に戻す</button>
+            <button type="button" class="btn" id="redo" disabled title="やり直す（Ctrl+Y）">↷ やり直す</button>
+            <label class="tgl"><input type="checkbox" id="resize"><span>時間を変える</span></label>
+          </div>
+        </div>
+        <div class="totals" id="totals" aria-live="polite"></div>
+        <div class="notice" id="notice" hidden role="alert"></div>
+        <div class="modehint" id="modeHint" hidden role="status"></div>
+      </div>
+      <div class="gridwrap" id="gridwrap" tabindex="-1">
+        <table class="grid" id="grid" aria-label="シフトの表（15分ごと）">
+          <colgroup id="cols"></colgroup>
+          <thead id="ghead"></thead>
+          <tbody id="gbody"></tbody>
+        </table>
+      </div>
+      <ul class="legend" id="legend" aria-label="色と印の見方"></ul>
+    </section>
+
+    <!-- 2 必要な人数（作業ごと） -->
+    <section class="scr" id="scr-need" hidden aria-labelledby="h-need">
+      <h2 id="h-need" class="sh">必要な人数（作業ごと）</h2>
+      <p class="lead" id="needLead"></p>
+      <div class="tw" id="needWrap"></div>
+      <p class="err" id="needErr" role="alert"></p>
+    </section>
+
+    <!-- 3 人と作業 -->
+    <section class="scr" id="scr-staff" hidden aria-labelledby="h-staff">
+      <h2 id="h-staff" class="sh">人と作業</h2>
+      <h3 id="sec-tasks">作業</h3>
+      <p class="lead">作業の名前・色・種類。やめるときは「使う」を外す（前の週の帯が残るため、消さない）。</p>
+      <div class="tw" id="taskWrap"></div>
+      <p class="err" id="taskErr" role="alert"></p>
+      <h3 id="sec-people">人</h3>
+      <p class="lead">契約（1日・週・日数）は、空けると区分の決まり（店と決まり）を使う。入れる時間は「10:00-15:00」・入れない日は空ける。</p>
+      <div class="tw" id="staffWrap"></div>
+      <p class="err" id="staffErr" role="alert"></p>
+    </section>
+
+    <!-- 4 店と決まり -->
+    <section class="scr" id="scr-store" hidden aria-labelledby="h-store">
+      <h2 id="h-store" class="sh">店と決まり</h2>
+      <div id="storeForm"></div>
+      <p class="err" id="storeErr" role="alert"></p>
+    </section>
+
+    <!-- 5 記録 -->
+    <section class="scr" id="scr-log" hidden aria-labelledby="h-log">
+      <h2 id="h-log" class="sh">記録（だれが・いつ・何を直したか）</h2>
+      <div class="tw" id="logWrap"></div>
+    </section>
+  </main>
+</div>
+<footer class="ai">生成物の作成にAIを利用しています。</footer>
+
+<div class="drag" id="drag" hidden aria-hidden="true"></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<dialog class="guide" id="gd" aria-labelledby="gdTitle">
+  <div class="gh"><h2 id="gdTitle">業務シフト利用ガイド</h2><button type="button" class="btn" id="gdClose">閉じる</button></div>
+  <div class="gw">
+    <nav class="gtoc" id="gtoc" aria-label="利用ガイドの目次"></nav>
+    <div class="gbody" id="gbody2"><p class="loading"><span class="spin" aria-hidden="true"></span>読み込み中…</p></div>
+  </div>
+</dialog>
+
+<script src="config.js"></script>
+<script src="ver.js"></script>
+<script src="vendor/search-norm.js"></script>
+<script src="vendor/search-words.js"></script>
+<script src="shift_core.js"></script>
+<script src="login.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

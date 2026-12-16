@@ -1,0 +1,1179 @@
+// 業務シフト 段1 の画面（shift-web-0.1.1）: レジチーフが、店×週・15分きざみのシフトを作って直す。
+//   1 シフトを作る: 上に時間の軸と、作業ごとの「必要／入る／差」（足りない＝赤の −・余る＝青の ＋）。左に人（契約・日と週の合計・入れる時間）。
+//     人の「置く」をつかんでタイムラインへ離す＝その人の契約の長さの帯（休憩は決まりで入る）。帯はドラッグで動かす（時刻・人の行・上の曜日の札へ＝その日へ）。
+//     時間を変えるのは「時間を変える」を選んだときだけ（端をつかむ・直す欄で時刻を選ぶ）。変えたら、帯と人の行に契約との差（短い＝灰の −・残業＝赤の ＋）。
+//     作業の札を帯へ離す＝そこから1時間を塗る・札を押してから帯をなぞる＝なぞった所を塗る（1人何役）。見る形＝レジだけ／全部の作業／作業ごとの必要と入る。
+//     提案＝全員を契約どおりに置いて必要をできるだけ埋める（手で直した帯は残す）。動かす間も、上の差と合計がその場で変わる（窓口に行かない）。
+//   2〜4 マスター（必要な人数・人と作業・店と決まり）は、表に打つと自動で保存。5 記録。
+//   残り方: 手が止まって 0.7 秒で自動保存（曜日ごとの版・送り番号）。ほかの人が先に直した日は、上書きせずに選ばせる。
+//   信頼境界: 窓口の返事も、利用ガイドの本文も、画面に出す前は確かめる前の値。字は textContent だけで出す（HTML として使わない）。ガイドは決まったタグと属性だけを残す。
+//   見られる店・名前・時給は、窓口が役割で決めて返す（画面で隠すのは見た目だけ）。
+(function () {
+  'use strict';
+  var CFG = window.APP_CONFIG || {};
+  var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
+  var APP_BUILD = 'shift-web-0.1.1'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
+  function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
+  var SESSION_KEY = 'gyomu-shift-session-v1', PREF_KEY = 'gyomu-shift-pref-v1';
+  var SAVE_WAIT = 700;
+  var $ = function (id) { return document.getElementById(id); };
+  var T_OPEN = performance.now();
+  var PERF = window.__shiftPerf = { build: APP_BUILD, calls: [], frames: [], drops: [], ops: [], openMs: null };
+  function mark(name, ms) { PERF.ops.push({ name: name, ms: Math.round(ms * 10) / 10 }); if (PERF.ops.length > 500) PERF.ops.shift(); }
+
+  // ================================================================ 小さな部品
+  function h(tag, a) {
+    var e = document.createElement(tag);
+    if (a) Object.keys(a).forEach(function (k) {
+      var v = a[k];
+      if (v === undefined || v === null || v === false) return;
+      if (k === 'text') e.textContent = v;
+      else if (k === 'class') e.className = v;
+      else if (k === 'style') Object.keys(v).forEach(function (s) { e.style[s] = v[s]; });
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    });
+    for (var i = 2; i < arguments.length; i++) add(e, arguments[i]);
+    return e;
+  }
+  function add(e, kid) { if (kid === null || kid === undefined || kid === false) return; if (Array.isArray(kid)) { kid.forEach(function (k) { add(e, k); }); return; } e.appendChild(typeof kid === 'string' || typeof kid === 'number' ? document.createTextNode(String(kid)) : kid); }
+  function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+  function hex(n) { var a = new Uint8Array(n); crypto.getRandomValues(a); return Array.prototype.map.call(a, function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
+  function rid(p) { return (p || '') + Date.now().toString(36) + hex(8); }
+  function barId() { return 'b' + hex(6); }
+  var H = function (q) { return C.hours(q); };
+  var hm = function (t) { return C.hm(t); };
+  var toastT = 0;
+  function toast(msg, act) {
+    var t = $('toast'); clear(t); t.appendChild(h('span', { text: msg }));
+    if (act) t.appendChild(h('button', { type: 'button', text: act.label, onclick: function () { t.hidden = true; act.fn(); } }));
+    t.hidden = false; clearTimeout(toastT); toastT = setTimeout(function () { t.hidden = true; }, act ? 6000 : 3200);
+  }
+  function loadPref() { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch (_) { return {}; } }
+  function savePref() { try { localStorage.setItem(PREF_KEY, JSON.stringify({ store: A.code, view: A.view, screen: A.screen })); } catch (_) { /* 覚えられない端末では、開いている間だけ */ } }
+  /** 表を描き直しても、押していた所（何番目の入力か）へ戻す（Tab で進んだ先も） */
+  function redraw(wrap, fn) {
+    setTimeout(function () {
+      var list = function () { return Array.prototype.slice.call(wrap.querySelectorAll('input,select,button')); };
+      var k = list().indexOf(document.activeElement);
+      fn();
+      if (k >= 0) { var el = list()[k]; if (el) el.focus({ preventScroll: true }); }
+    }, 0);
+  }
+
+  // ================================================================ 状態
+  var A = {
+    session: '', boot: null, code: '', S: null, ctx: null, need: [], week: '', W: null, weeks: {},
+    day: 0, view: 'reg', screen: 'shift', sel: null, place: null, placeS: 0, brush: null, resize: false,
+    undo: [], redo: [], dirty: {}, saving: false, conflict: {}, saveTimer: 0, retryTimer: 0,
+    mdirty: {}, mtimer: {}, msaving: {}, hist: [], fromGuide: null, w: 20, t0: 0, t1: 96,
+    barEls: {}, laneEls: {}, rowEls: {}, strip: {}, sum: null, warn: [], dq: []
+  };
+  var pref = loadPref();
+  A.view = /^(reg|all|each)$/.test(pref.view) ? pref.view : 'reg';
+  function can(k) { return !!(A.S && A.S.can && A.S.can[k]); }
+  function nextMonday() { var d = new Date(); var m = C.mondayOf(d.getFullYear(), d.getMonth() + 1, d.getDate()); return C.addDays(m, 7); }
+
+  // ================================================================ 窓口
+  async function callGAS(action, data, opt) {
+    if (!CFG.gasUrl) throw new Error('窓口のアドレスが設定されていません（公開の準備の前）。');
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var stop = setTimeout(function () { if (ctl) ctl.abort(); }, 30000);
+    var t0 = performance.now();
+    try {
+      var res = await fetch(CFG.gasUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: action, data: data || {}, session: A.session }), signal: ctl ? ctl.signal : undefined, credentials: 'omit', cache: 'no-store', keepalive: !!(opt && opt.keepalive) });
+      var j = await res.json();
+      PERF.calls.push({ action: action, ms: Math.round(performance.now() - t0) });
+      if (j && j.version && j.version !== A.apiVer) { A.apiVer = String(j.version).slice(0, 40); showVer(); }
+      if (!j || !j.ok) { var e = new Error((j && j.message) || '処理を完了できませんでした。'); e.code = j && j.code; throw e; }
+      return j.data;
+    } catch (err) {
+      if (err && err.name === 'AbortError') { var e2 = new Error('窓口の返事が30秒ありませんでした。少し待ってから、もう一度お試しください。'); e2.code = 'TIMEOUT'; throw e2; }
+      if (err && err.code === 'SESSION') { forgetSession(); showLogin('ログインの期限が切れました。もう一度ログインしてください。'); }
+      if (err && err.name === 'TypeError') { var e3 = new Error('窓口につながりませんでした。通信を確かめて、もう一度お試しください。'); e3.code = 'NET'; throw e3; }
+      throw err;
+    } finally { clearTimeout(stop); }
+  }
+  function retryable(e) { return !!e && (e.code === 'TIMEOUT' || e.code === 'NET' || e.code === 'BUSY'); }
+
+  // ================================================================ ログイン
+  function saveSession(s) { try { localStorage.setItem(SESSION_KEY, JSON.stringify(s)); } catch (_) { /* 覚えられない端末では、開いている間だけ */ } }
+  function loadSession() { try { var s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); return s && typeof s.token === 'string' && s.exp > Date.now() + 60000 ? s : null; } catch (_) { return null; } }
+  function forgetSession() { A.session = ''; try { localStorage.removeItem(SESSION_KEY); } catch (_) { /* 無くてよい */ } }
+  function loading(on, text) { $('loading').hidden = !on; if (text) $('loadingText').textContent = text; }
+  function showLogin(msg) {
+    document.querySelectorAll('.scr').forEach(function (s) { s.hidden = true; });
+    $('loginBox').hidden = false; $('loginErr').textContent = msg || '';
+    var box = $('accounts'); clear(box);
+    if (CFG.dev && Array.isArray(CFG.devAccounts)) {
+      box.appendChild(h('p', { text: '確かめ用（作り物のアカウント）:' }));
+      CFG.devAccounts.forEach(function (a) { box.appendChild(h('button', { type: 'button', class: 'btn', 'data-acc': a.key, text: a.label, onclick: function () { startSession(a.token); } })); });
+    } else box.appendChild(h('button', { type: 'button', class: 'btn pri', id: 'googleLogin', text: 'Google でログイン', onclick: googleLogin }));
+  }
+  async function startSession(accessToken) {
+    $('loginErr').textContent = ''; loading(true, 'ログインしています…');
+    try {
+      var d = await callGAS('startSession', { accessToken: accessToken, withStore: true, store: pref.store, week: nextMonday() });
+      A.session = d.session;
+      saveSession({ token: d.session, exp: d.expiresAt });
+      afterBoot(d);
+    } catch (e) { $('loginErr').textContent = e.message; }
+    finally { loading(false); }
+  }
+  var clientId = '';
+  async function googleLogin() {
+    try {
+      if (!clientId) { var b = await callGAS('bootstrap', {}); clientId = b.clientId; }
+      if (!clientId) throw new Error('ログインの設定（Client ID）が窓口にありません。');
+      var mode = L.chooseMode({ ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true, redirectUri: CFG.oauthRedirectUri, origin: location.origin, hasUnsaved: false });
+      if (mode.mode === 'redirect') { var st = L.randomState(crypto); L.rememberState(localStorage, st, Date.now()); location.assign(L.buildRedirectUrl(clientId, CFG.oauthRedirectUri, st)); return; }
+      await loadGis();
+      var tc = google.accounts.oauth2.initTokenClient({ client_id: clientId, scope: 'openid email profile', prompt: 'select_account', callback: function (r) { if (r && r.access_token) startSession(r.access_token); else $('loginErr').textContent = 'ログインできませんでした。'; }, error_callback: function (er) { $('loginErr').textContent = er && er.type === 'popup_failed_to_open' ? 'ログインの窓が開けませんでした。ブラウザの「ポップアップを止める」を外してから、もう一度押してください。' : 'ログインを止めました。'; } });
+      tc.requestAccessToken();
+    } catch (e) { $('loginErr').textContent = e.message; }
+  }
+  function loadGis() { return new Promise(function (ok, ng) { if (window.google && google.accounts && google.accounts.oauth2) return ok(); var s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.onload = function () { ok(); }; s.onerror = function () { ng(new Error('Google のログインの部品を読めませんでした。通信を確かめてください。')); }; document.head.appendChild(s); }); }
+  async function resume() {
+    if (!CFG.dev && location.hash && /access_token|error/.test(location.hash)) {
+      var got = L.consumeRedirect(location.hash, localStorage, Date.now());
+      history.replaceState(null, '', location.pathname + location.search);
+      if (got && got.accessToken) return startSession(got.accessToken);
+      if (got && got.error) return showLogin('ログインできませんでした（' + got.error + '）。もう一度お試しください。');
+    }
+    var s = loadSession();
+    if (!s) return showLogin();
+    A.session = s.token; loading(true, '読み込み中…');
+    try { afterBoot(await callGAS('getBoot', { withStore: true, store: pref.store, week: nextMonday() })); loading(false); }
+    catch (e) {
+      if (e.code === 'SESSION') { loading(false); return; }
+      if (retryable(e)) { loading(true, e.message + '（4 秒後にもう一度）'); setTimeout(resume, 4000); return; }
+      loading(false); showLogin(e.message);
+    }
+  }
+  async function logout() { await flushAll(); try { await callGAS('endSession', {}); } catch (_) { /* 札を捨てるだけでよい */ } forgetSession(); location.reload(); }
+  $('logout').addEventListener('click', logout);
+
+  function afterBoot(d) {
+    A.boot = d.boot;
+    $('loginBox').hidden = true; $('logout').hidden = false; $('hs').hidden = false;
+    $('who').textContent = d.boot.me.label + '（' + d.boot.me.roleLabel + '）';
+    var sel = $('store'); clear(sel);
+    d.boot.stores.forEach(function (s) { sel.appendChild(h('option', { value: s.code, text: s.name + (d.boot.stores.length > 1 ? '（' + s.roleLabel + '）' : '') })); });
+    sel.disabled = d.boot.stores.length < 2;
+    if (!d.boot.stores.length || !d.store) { showLogin('見られる店がまだありません。管理者に知らせてください。'); return; }
+    A.screen = /^(shift|need|staff|store|log)$/.test(pref.screen) ? pref.screen : 'shift';
+    setStore(d.store);
+    showScreen(A.screen, { noPush: true });
+    if (PERF.openMs === null) { PERF.openMs = Math.round(performance.now() - T_OPEN); PERF.openAt = Math.round(performance.now()); }   // openAt＝頁の読み込みの始めから表が出るまで
+    if (/[?&]guide=1\b/.test(location.search)) openGuide();
+  }
+
+  // ================================================================ 店・週を読む
+  function setStore(st) {
+    A.S = st; A.code = st.store.code; $('store').value = A.code;
+    rebuildCtx();
+    A.weeks = {}; A.undo = []; A.redo = []; A.sel = null; A.place = null; A.brush = null; A.conflict = {}; A.dirty = {};
+    if (st.week) { A.week = st.week.week; A.weeks[A.week] = st.week; A.W = st.week; }
+    else { A.week = nextMonday(); A.W = null; loadWeek(A.week); }
+    savePref();
+    applyRole();
+    buildIndex();
+    prefetch();
+  }
+  function rebuildCtx() {
+    var m = A.S.masters, st = m.store.data;
+    A.ctx = { store: { code: A.code, open: st.open, close: st.close, reg: st.reg, fsUnits: st.fsUnits }, tasks: m.tasks.data, staff: m.staff.data, rules: m.rules.data, pos: A.S.pos ? A.S.pos.data : null, P: C.normParams(m.params.data) };
+    A.need = C.needWeek(A.ctx);
+    A.t0 = Math.max(0, st.open - 4); A.t1 = Math.min(96, st.close + 4);
+  }
+  function activeTasks() { return A.ctx.tasks.filter(function (t) { return !t.off; }); }
+  function taskOf(id) { for (var i = 0; i < A.ctx.tasks.length; i++) if (A.ctx.tasks[i].id === id) return A.ctx.tasks[i]; return null; }
+  function staffOf(id) { for (var i = 0; i < A.ctx.staff.length; i++) if (A.ctx.staff[i].id === id) return A.ctx.staff[i]; return null; }
+  async function loadWeek(week) {
+    var code = A.code;
+    if (A.weeks[week]) { A.W = A.weeks[week]; renderShift(); return; }
+    A.W = null; renderShift();
+    try {
+      var w = await callGAS('getWeek', { store: code, week: week });
+      if (A.code !== code) return;
+      A.weeks[week] = w;
+      if (A.week === week) { A.W = w; renderShift(); }
+    } catch (e) { if (A.week === week) showNotice(e.message, [{ label: 'もう一度', fn: function () { $('notice').hidden = true; loadWeek(week); } }]); }
+  }
+  function prefetch() {
+    var code = A.code;
+    [C.addDays(A.week, -7), C.addDays(A.week, 7)].forEach(function (wk) {
+      if (A.weeks[wk]) return;
+      callGAS('getWeek', { store: code, week: wk }).then(function (w) { if (A.code === code && !A.weeks[wk]) A.weeks[wk] = w; }).catch(function () { /* 先読みは失敗してよい */ });
+    });
+  }
+  $('store').addEventListener('change', async function () {
+    var code = this.value, me = this; await flushAll();
+    loading(true, '店を開いています…');
+    try { pushHist(); setStore(await callGAS('getStore', { store: code, week: A.week })); showScreen(A.screen, { noPush: true }); }
+    catch (e) { toast(e.message); me.value = A.code; }
+    finally { loading(false); }
+  });
+  async function goWeek(k) { await flush(); pushHist(); A.week = C.addDays(A.week, 7 * k); A.undo = []; A.redo = []; A.sel = null; A.conflict = {}; loadWeek(A.week); prefetch(); }
+  $('wPrev').addEventListener('click', function () { goWeek(-1); });
+  $('wNext').addEventListener('click', function () { goWeek(1); });
+
+  // ================================================================ 役割で見た目を変える（できるかどうかは窓口が毎回確かめる）
+  function applyRole() {
+    var ed = can('edit');
+    $('acts').hidden = !ed;
+    document.body.classList.toggle('ro', !ed);
+    renderChips();
+  }
+
+  // ================================================================ 画面の行き来（左のサイド・ひとつ前に戻る・TOP）
+  var SCREENS = [
+    { id: 'shift', name: 'シフトを作る', parts: [['band', '店・週・曜日・見る形'], ['ghead', '必要・入る・差'], ['gbody', '人と帯'], ['totals', '合計']] },
+    { id: 'need', name: '必要な人数（作業ごと）', parts: [['needWrap', '作業×時間帯×人数']] },
+    { id: 'staff', name: '人と作業', parts: [['sec-tasks', '作業'], ['sec-people', '人（契約・入れる時間）']] },
+    { id: 'store', name: '店と決まり', parts: [['card-store', '営業時間・台'], ['card-params', '待ち・休憩・上限'], ['card-contract', '契約の既定'], ['card-wages', '時給']] },
+    { id: 'log', name: '記録', parts: [['logWrap', 'だれが・いつ・何を']] }
+  ];
+  function screenOf(id) { for (var i = 0; i < SCREENS.length; i++) if (SCREENS[i].id === id) return SCREENS[i]; return SCREENS[0]; }
+  function seesLog() { return !!(A.S && (A.S.can.edit || A.S.role === 'hq')); }
+  function renderSide() {
+    var tree = $('tree'); clear(tree);
+    SCREENS.forEach(function (s, i) {
+      if (s.id === 'log' && !seesLog()) return;
+      var on = s.id === A.screen;
+      tree.appendChild(h('a', { href: '#' + s.id, class: on ? 'on' : '', 'aria-current': on ? 'page' : null, onclick: function (e) { e.preventDefault(); showScreen(s.id); closeMenu(); } }, h('span', { class: 'no', text: String(i + 1) }), s.name, on ? h('span', { class: 'here', text: 'いまここ' }) : null));
+    });
+    var parts = $('parts'); clear(parts);
+    screenOf(A.screen).parts.forEach(function (p) {
+      if (p[0] === 'card-wages' && !can('money')) return;
+      parts.appendChild(h('a', { href: '#' + p[0], text: p[1], onclick: function (e) { e.preventDefault(); goPart(p[0]); closeMenu(); } }));
+    });
+    $('palette').hidden = !can('edit') || A.screen !== 'shift';
+  }
+  function goPart(id, how) {
+    var el = $(id); if (!el) return;
+    pushHist();
+    el.scrollIntoView({ block: 'start', behavior: 'instant' });
+    if (how === 'guide') flash(el); else { el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit'); }
+  }
+  function flash(el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); setTimeout(function () { el.classList.remove('flash'); }, 10500); }
+  function showScreen(id, o) {
+    o = o || {};
+    if (id === 'log' && !seesLog()) id = 'shift';
+    if (!o.noPush) pushHist();
+    if (A.screen !== id) flushMasters();
+    A.screen = id; savePref();
+    $('loginBox').hidden = true;
+    document.querySelectorAll('.scr').forEach(function (s) { s.hidden = s.id !== 'scr-' + id; });
+    renderSide();
+    if (id === 'shift') renderShift();
+    else if (id === 'need') renderNeed();
+    else if (id === 'staff') renderStaff();
+    else if (id === 'store') renderStoreForm();
+    else if (id === 'log') renderLog();
+    if (!o.keepScroll) window.scrollTo(0, 0);
+  }
+  function pushHist() {
+    if (!A.boot) return;
+    A.hist.push({ screen: A.screen, day: A.day, week: A.week, y: window.scrollY, gy: $('gridwrap').scrollTop, gx: $('gridwrap').scrollLeft });
+    if (A.hist.length > 50) A.hist.shift();
+    $('back').disabled = false;
+  }
+  $('back').addEventListener('click', function () {
+    var x = A.hist.pop(); $('back').disabled = !A.hist.length;
+    if (!x) return;
+    A.day = x.day;
+    if (x.week !== A.week) { A.week = x.week; A.sel = null; loadWeek(A.week); }
+    showScreen(x.screen, { noPush: true, keepScroll: true });
+    window.scrollTo(0, x.y); $('gridwrap').scrollTop = x.gy; $('gridwrap').scrollLeft = x.gx;
+  });
+  $('toTop').addEventListener('click', function () { pushHist(); window.scrollTo(0, 0); $('gridwrap').scrollTop = 0; $('side').scrollTop = 0; });
+  $('menu').addEventListener('click', function () { var o = !$('side').classList.contains('open'); $('side').classList.toggle('open', o); this.setAttribute('aria-expanded', String(o)); });
+  function closeMenu() { $('side').classList.remove('open'); $('menu').setAttribute('aria-expanded', 'false'); }
+
+  // ================================================================ 1 シフトを作る: 描く
+  function dayBars(d) { return (A.W && A.W.days[d]) || []; }
+  function people() {
+    var used = {};
+    if (A.W) A.W.days.forEach(function (bars) { bars.forEach(function (b) { used[b.st] = true; }); });
+    return A.ctx.staff.filter(function (p) { return !p.off || used[p.id]; });
+  }
+  function layoutW() {
+    var wrap = $('gridwrap'), n = A.t1 - A.t0, narrow = window.innerWidth <= 760, lc = narrow ? 128 : 236;
+    var avail = (wrap.clientWidth || (window.innerWidth - 300)) - lc - 4;
+    A.w = Math.max(narrow ? 12 : 14, Math.min(44, Math.floor(avail / n)));
+    document.documentElement.style.setProperty('--lcW', lc + 'px');
+    return lc;
+  }
+  function sizeWrap() {
+    var wrap = $('gridwrap');
+    if (window.innerWidth <= 760) { wrap.style.maxHeight = ''; return; }
+    var top = wrap.getBoundingClientRect().top + window.scrollY;
+    wrap.style.maxHeight = Math.max(260, window.innerHeight - top - 40) + 'px';
+  }
+  function renderShift() {
+    if (A.screen !== 'shift' || !A.S) return;
+    var t0p = performance.now();
+    renderBand();
+    var lc = layoutW(), n = A.t1 - A.t0, w = A.w, g = $('grid');
+    var cols = $('cols'); clear(cols);
+    cols.appendChild(h('col', { style: { width: lc + 'px' } }));
+    A.segs = []; for (var a0 = A.t0; a0 < A.t1;) { var b0 = Math.min(A.t1, (Math.floor(a0 / 4) + 1) * 4); A.segs.push([a0, b0]); a0 = b0; }
+    A.segs.forEach(function (sg) { cols.appendChild(h('col', { style: { width: ((sg[1] - sg[0]) * w) + 'px' } })); });
+    g.style.width = (lc + n * w) + 'px';
+    g.classList.toggle('resize', A.resize && can('edit'));
+    g.classList.toggle('brush', !!A.brush);
+    g.classList.toggle('place', !!A.place);
+    var hk = [lc, w, A.t0, A.t1, A.view, A.ctx.store.open, A.ctx.store.close, JSON.stringify(activeTasks())].join('|');
+    if (hk !== A.headKey || !$('ghead').rows.length) { renderHead(); A.headKey = hk; }   // 見出しは形が変わったときだけ作り直す（置く・動かすたびには作らない）
+    g.style.setProperty('--hw', (4 * w) + 'px'); g.style.setProperty('--hoff', (((4 - A.t0 % 4) % 4) * w) + 'px');
+    renderBody();
+    refreshCalc();
+    renderLegend();
+    sizeWrap();
+    mark('描く', performance.now() - t0p);
+  }
+  function renderBand() {
+    $('wLabel').textContent = C.dayLabel(A.week, 0).replace(/（.）$/, '') + '〜' + C.dayLabel(A.week, 6).replace(/（.）$/, '') + 'の週';
+    var days = $('days'); clear(days);
+    for (var d = 0; d < 7; d++) {
+      (function (d) {
+        days.appendChild(h('button', { type: 'button', role: 'tab', class: 'day', 'data-d': String(d), 'aria-selected': String(d === A.day), onclick: function () { if (A.day !== d) { pushHist(); A.day = d; A.sel = null; renderShift(); } } },
+          h('span', { class: 'dl', text: C.dayLabel(A.week, d) }), h('span', { class: 'ds', id: 'ds' + d, text: '' })));
+      })(d);
+    }
+    document.querySelectorAll('#views button').forEach(function (b) { b.setAttribute('aria-checked', String(b.getAttribute('data-v') === A.view)); });
+    var any = A.W && A.W.days.some(function (b) { return b.length; });
+    $('propose').textContent = any ? '提案し直す' : '提案を出す';
+    $('propose').title = any ? '手で直した帯は残し、ほかを契約どおりに置き直す' : '全員を契約どおりに置いて、必要な人数をできるだけ埋める';
+    $('undo').disabled = !A.undo.length; $('redo').disabled = !A.redo.length;
+    $('resize').checked = A.resize;
+    renderNotice();
+    renderModeHint();
+  }
+  function viewRows() {
+    var ts = activeTasks(), reg = C.regTask(ts), rows = [];
+    if (A.view === 'reg') { if (reg) rows.push([reg, 'need'], [reg, 'cov'], [reg, 'df']); }
+    else if (A.view === 'all') ts.forEach(function (t) { rows.push([t, 'df']); });
+    else ts.forEach(function (t) { rows.push([t, 'need'], [t, 'cov'], [t, 'df']); });
+    return rows;
+  }
+  var KLABEL = { need: '必要', cov: '入る', df: '差' };
+  function renderHead() {
+    var head = $('ghead'); clear(head);
+    var n = A.t1 - A.t0, w = A.w, st = A.ctx.store;
+    var axr = h('tr', { class: 'axis' }, h('th', { class: 'lc', scope: 'col', text: '人（日と週の 実働/契約）' }));
+    A.segs.forEach(function (sg) { axr.appendChild(h('th', { scope: 'col', class: 'hr' + (sg[0] % 4 ? ' part' : ''), text: sg[0] % 4 ? '' : (sg[0] / 4) + '時' })); });
+    head.appendChild(axr);
+    A.strip = {};
+    viewRows().forEach(function (r) {
+      var task = r[0], k = r[1];
+      var th = h('th', { class: 'lc', scope: 'row' }, h('div', { class: 'ndl' }, (k === 'df' || k === 'need') ? [h('span', { class: 'sw', style: { background: task.color } }), task.name] : '', h('span', { class: 'kk', text: KLABEL[k] })));
+      var strip = h('div', { class: 'strip' + (k === 'df' ? ' df' : ''), style: { gridTemplateColumns: 'repeat(' + n + ',' + w + 'px)' } });
+      var cells = [];
+      for (var t2 = A.t0; t2 < A.t1; t2++) { var sp = h('span', { class: (t2 % 4 === 0 ? 'h0' : '') + (t2 < st.open || t2 >= st.close ? ' closed' : '') }); strip.appendChild(sp); cells.push(sp); }
+      (A.strip[task.id] = A.strip[task.id] || {})[k] = cells;
+      head.appendChild(h('tr', { class: 'nd' + (k === 'df' ? ' dfrow' : '') }, th, h('th', { class: 'ax', colspan: A.segs.length }, strip)));
+    });
+    // 縦に積んだ見出しの行を、それぞれの高さで上に残す
+    var top = 0;
+    Array.prototype.forEach.call(head.rows, function (row) { var hgt = row.getBoundingClientRect().height || (row.className === 'axis' ? 25 : 21); Array.prototype.forEach.call(row.cells, function (c) { c.style.top = top + 'px'; }); top += hgt; });
+  }
+  function renderBody() {
+    var body = $('gbody'); clear(body);
+    A.barEls = {}; A.laneEls = {}; A.rowEls = {};
+    var n = A.t1 - A.t0, w = A.w, st = A.ctx.store, d = A.day, bars = dayBars(d);
+    if (!A.W) { body.appendChild(h('tr', null, h('th', { class: 'lc' }), h('td', { class: 'lane msg', colspan: A.segs.length }, h('span', { class: 'loading' }, h('span', { class: 'spin' }), '週を読み込み中…')))); return; }
+    var ps = people();
+    if (!ps.length) { body.appendChild(h('tr', null, h('th', { class: 'lc' }), h('td', { class: 'lane msg', colspan: A.segs.length, text: '人がまだいません。「人と作業」で人を入れます。' }))); return; }
+    ps.forEach(function (p) {
+      var lane = h('td', { class: 'lane', 'data-pid': p.id, colspan: A.segs.length });
+      if (st.open > A.t0) lane.appendChild(h('div', { class: 'cz', style: { left: '0', width: ((st.open - A.t0) * w) + 'px' } }));
+      if (A.t1 > st.close) lane.appendChild(h('div', { class: 'cz', style: { left: ((st.close - A.t0) * w) + 'px', width: ((A.t1 - st.close) * w) + 'px' } }));
+      if (!p.masked) {
+        var av = C.availOf(p, d);
+        if (!av) lane.appendChild(h('div', { class: 'na', style: { left: '0', width: (n * w) + 'px' } }));
+        else {
+          if (av[0] > A.t0) lane.appendChild(h('div', { class: 'na', style: { left: '0', width: ((Math.min(av[0], A.t1) - A.t0) * w) + 'px' } }));
+          if (av[1] < A.t1) lane.appendChild(h('div', { class: 'na', style: { left: ((Math.max(av[1], A.t0) - A.t0) * w) + 'px', width: ((A.t1 - Math.max(av[1], A.t0)) * w) + 'px' } }));
+        }
+      }
+      A.laneEls[p.id] = lane;
+      var tr = h('tr', { 'data-pid': p.id, class: p.off ? 'off' : null }, h('th', { class: 'lc', scope: 'row' }), lane);
+      A.rowEls[p.id] = tr;
+      body.appendChild(tr);
+      bars.forEach(function (b) { if (b.st === p.id) lane.appendChild(barEl(b)); });
+      if (A.place === p.id) lane.appendChild(h('div', { class: 'ghost', id: 'ghost' }));
+      if (A.sel && bars.some(function (b) { return b.id === A.sel && b.st === p.id; })) body.appendChild(detailRow(p));
+    });
+  }
+  function barEl(b) {
+    var el = h('div', { class: 'bar' + (b.fix ? '' : ' auto') + (A.sel === b.id ? ' sel' : ''), 'data-id': b.id, tabindex: '0', role: 'button' });
+    drawBar(el, b);
+    A.barEls[b.id] = el;
+    return el;
+  }
+  function drawBar(el, b) {
+    var w = A.w; clear(el);
+    el.style.left = ((b.s - A.t0) * w) + 'px'; el.style.width = Math.max(4, (b.e - b.s) * w - 1) + 'px';
+    var names = [];
+    b.segs.forEach(function (g) { var t = taskOf(g.t); var nm = t ? t.name : '?'; if (names.indexOf(nm) < 0) names.push(nm); el.appendChild(h('div', { class: 'sg' + (A.view === 'reg' && t && t.kind !== 'reg' ? ' dim' : ''), style: { width: ((g.e - g.s) * w) + 'px', background: t ? t.color : '#64748b' } })); });
+    if (b.bl) el.appendChild(h('div', { class: 'bk', style: { left: ((b.b - b.s) * w) + 'px', width: (b.bl * w) + 'px' } }));
+    el.appendChild(h('span', { class: 'lb', text: hm(b.s) + '–' + hm(b.e) + ' ' + names.join('・') }));
+    el.appendChild(h('div', { class: 'rh l', 'data-side': 'l' })); el.appendChild(h('div', { class: 'rh r', 'data-side': 'r' }));
+    var p = staffOf(b.st);
+    el.setAttribute('aria-label', (p ? p.name : '') + ' ' + hm(b.s) + '〜' + hm(b.e) + '（休憩 ' + (b.bl * 15) + '分・' + names.join('・') + '）' + (b.fix ? '' : '・提案の帯'));
+  }
+  function renderLegend() {
+    var lg = $('legend'); clear(lg);
+    activeTasks().forEach(function (t) { lg.appendChild(h('li', null, h('i', { style: { background: t.color } }), t.name)); });
+    lg.appendChild(h('li', null, h('i', { class: 'lg-bk' }), '休憩'));
+    lg.appendChild(h('li', null, h('i', { class: 'lg-auto' }), '提案の帯（手で直すと実線）'));
+    lg.appendChild(h('li', null, h('i', { class: 'lg-na' }), '入れない時間'));
+    lg.appendChild(h('li', null, h('span', { class: 'bd ot', text: '＋1.5h' }), ' 残業'));
+    lg.appendChild(h('li', null, h('span', { class: 'bd less', text: '−1.0h' }), ' 契約より短い'));
+    lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '−1' }), ' 足りない'));
+    lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '+1' }), ' 余る'));
+  }
+
+  // ---- 計算して数字を入れる（ドラッグ中も、置いた後も、同じ道。窓口に行かない）
+  function shortOf(days, k) { return C.diffDay(A.need[k], C.coverDay(days[k], A.ctx), activeTasks()).shortQ; }
+  function refreshCalc(tmp) {
+    // tmp: { d, bars }（動かしている間の仮の1日）
+    if (!A.W) { clear($('totals')); return; }
+    var d = A.day, days = A.W.days;
+    if (tmp) { days = days.slice(); days[tmp.d] = tmp.bars; }
+    else { A.dq = []; for (var k0 = 0; k0 < 7; k0++) A.dq[k0] = shortOf(days, k0); }
+    var bars = days[d];
+    var cov = C.coverDay(bars, A.ctx), nd = A.need[d], df = C.diffDay(nd, cov, activeTasks());
+    updateStrip(nd, cov);
+    var sm = C.summarize(days, A.ctx);
+    A.sum = sm;
+    A.warn = C.warnings(days, A.ctx);
+    people().forEach(function (p) { fillPerson(p, sm.persons[p.id], d); });
+    bars.forEach(function (b) { var el = A.barEls[b.id]; if (el) badgeBar(el, b, sm, d, bars); });
+    var dq = A.dq.slice(); dq[d] = df.shortQ;
+    fillTotals(sm, df, dq);
+    for (var k = 0; k < 7; k++) {
+      var e = $('ds' + k); if (!e) continue;
+      var q = dq[k], txt = days[k].length ? (q ? '足りない ' + H(q) : '足りている') : (q ? '空き ' + H(q) : '');
+      if (e.textContent !== txt) e.textContent = txt;
+      e.className = 'ds' + (q ? ' bad' : '');
+    }
+  }
+  function updateStrip(nd, cov) {
+    var st = A.ctx.store;
+    Object.keys(A.strip).forEach(function (tid) {
+      var s = A.strip[tid], need = nd.by[tid] || [], c = cov[tid] || [];
+      for (var t = A.t0; t < A.t1; t++) {
+        var i = t - A.t0, k = t - nd.t0, open = t >= st.open && t < st.close;
+        var nv = open ? (need[k] || 0) : 0, cv = (k >= 0 && k < nd.n) ? (c[k] || 0) : 0;
+        if (s.need) setCell(s.need[i], open && nv ? String(nv) : '', '');
+        if (s.cov) setCell(s.cov[i], cv ? String(cv) : '', '');
+        if (s.df) { var x = cv - nv; setCell(s.df[i], !open || x === 0 ? '' : (x < 0 ? '−' + (-x) : '+' + x), !open || x === 0 ? '' : x <= -2 ? 's2' : x < 0 ? 's' : 'o'); }
+      }
+    });
+  }
+  function setCell(sp, txt, cls) {
+    if (sp.textContent !== txt) sp.textContent = txt;
+    var base = sp._base; if (base === undefined) base = sp._base = sp.className;
+    var c = base + (cls ? ' ' + cls : '');
+    if (sp.className !== c) sp.className = c;
+  }
+  function badge(q, kind) { return q > 0 ? h('span', { class: 'bd ot', text: '＋' + H(q) + 'h', title: kind === 'w' ? '週の契約より多い' : '残業（その日の契約より長い）' }) : q < 0 ? h('span', { class: 'bd less', text: '−' + H(-q) + 'h', title: kind === 'w' ? '週の契約に足りない' : '契約より短い' }) : null; }
+  function fillPerson(p, x, d) {
+    var tr = A.rowEls[p.id]; if (!tr || !x) return;
+    var c = x.contract, ed = can('edit') && !p.masked;
+    var ws = A.warn.filter(function (wv) { return wv.st === p.id && (wv.d === d || wv.d === -1); });
+    var sig = [x.work[d], x.diff[d], x.total, x.weekDiff, x.over, A.place === p.id, ws.map(function (v) { return v.msg; }).join('|')].join(',');
+    var th = tr.cells[0];
+    if (th._sig === sig) return;   // 変わらない人は描き直さない（ドラッグの1コマを軽く）
+    th._sig = sig; clear(th);
+    var grip = ed ? h('button', { type: 'button', class: 'grip', 'data-pid': p.id, 'aria-pressed': String(A.place === p.id), title: 'つかんでタイムラインへ離す＝契約の長さ（' + H(c.daySlots) + 'h）で置く。押す＝置き先を選ぶ', 'aria-label': p.name + 'を置く（契約 ' + H(c.daySlots) + '時間）', text: '⠿ 置く' }) : null;
+    th.appendChild(h('div', { class: 'pn' }, grip, h('span', { class: 'nm', text: p.name, title: p.name }), h('span', { class: 'cl', text: p.cls }), ws.length ? h('span', { class: 'bd warn', text: '!', title: ws.map(function (v) { return v.msg; }).join('・') }) : null));
+    var dd = x.diff[d];
+    th.appendChild(h('div', { class: 'pt' }, '日 ' + H(x.work[d]) + '/' + H(c.daySlots) + ' ', dd !== null ? (dd === 0 ? h('span', { class: 'bd ok', text: '契約どおり' }) : badge(dd, 'd')) : null,
+      '　週 ' + H(x.total) + '/' + H(c.weekSlots) + ' ', badge(x.weekDiff, 'w'), x.over ? h('span', { class: 'bd ot', text: '残業 ' + H(x.over), title: 'この週の残業の合計（時間）' }) : null));
+    if (!p.masked) { var av = C.availOf(p, d); th.appendChild(h('div', { class: 'pt' }, h('span', { class: 'av', text: av ? '入れる ' + hm(av[0]) + '〜' + hm(av[1]) : 'この日は入れない' }), h('span', { class: 'av', text: '　契約 ' + H(c.daySlots) + 'h×' + c.days + '日' }))); }
+  }
+  function badgeBar(el, b, sm, d, bars) {
+    var old = el.querySelector('.bdg'); if (old) el.removeChild(old);
+    var oldw = el.querySelector('.wn'); if (oldw) el.removeChild(oldw);
+    var x = sm.persons[b.st]; if (!x) return;
+    var last = null; bars.forEach(function (o) { if (o.st === b.st && (!last || o.e > last.e)) last = o; });
+    if (last && last.id === b.id && x.diff[d] !== null && x.diff[d] !== 0) { var bg = badge(x.diff[d], 'd'); bg.classList.add('bdg'); el.appendChild(bg); }
+    var ws = A.warn.filter(function (v) { return v.id === b.id; });
+    if (ws.length) el.appendChild(h('span', { class: 'wn', text: '!', title: ws.map(function (v) { return v.msg; }).join('・') }));
+  }
+  function fillTotals(sm, df, dq) {
+    var box = $('totals'); clear(box);
+    var dd = sm.days[A.day], wk = sm.week, lackN = 0, weekShort = 0;
+    Object.keys(sm.persons).forEach(function (id) { var p = staffOf(id); if (p && !p.off && sm.persons[id].weekDiff < 0) lackN++; });
+    dq.forEach(function (q) { weekShort += q; });
+    box.appendChild(h('span', { class: 'tday' }, h('b', { text: C.DAYS[A.day] + '曜' }), '　人時 ', h('b', { text: H(dd.work) + 'h' }), '・残業 ', h('span', { class: dd.over ? 't-ot' : '', text: H(dd.over) + 'h' }), '・契約より短い ', h('span', { class: dd.under ? 't-less' : '', text: H(dd.under) + 'h' }), '・足りない ', h('span', { class: df.shortQ ? 't-short' : '', text: H(df.shortQ) + '人時' })));
+    box.appendChild(h('span', { class: 'tweek' }, h('b', { text: '週' }), '　人時 ', h('b', { text: H(wk.work) + 'h' }), '・残業 ', h('span', { class: wk.over ? 't-ot' : '', text: H(wk.over) + 'h' }), '・契約に足りない ', h('span', { class: wk.lack ? 't-less' : '', text: H(wk.lack) + 'h（' + lackN + '人）' }), '・足りない ', h('span', { class: weekShort ? 't-short' : '', text: H(weekShort) + '人時' })));
+    var wg = A.S.masters.wages && A.S.masters.wages.data;
+    if (can('money') && wg) {
+      var yen = 0; A.ctx.staff.forEach(function (p) { var x = sm.persons[p.id]; if (x) yen += x.total / 4 * (wg[p.cls] || 0); });
+      box.appendChild(h('span', null, '人件費（目安・割増なし） ', h('b', { text: C.fmt(yen / 1000, 0) + '千円' })));
+    }
+  }
+
+  // ================================================================ 直す（どの道も、ここを通る）
+  function snap() { return A.W.days.map(function (b) { return C.clone(b); }); }
+  function change(fn, label) {
+    if (!A.W || !can('edit')) return false;
+    var before = snap();
+    var changed = fn(A.W.days);
+    if (!changed || !changed.length) return false;
+    A.undo.push({ days: before, changed: changed, label: label }); if (A.undo.length > 100) A.undo.shift();
+    A.redo = [];
+    changed.forEach(function (d) { A.dirty[d] = true; });
+    scheduleSave();
+    return true;
+  }
+  function findBar(id) { if (!A.W) return null; for (var d = 0; d < 7; d++) { var bs = A.W.days[d]; for (var i = 0; i < bs.length; i++) if (bs[i].id === id) return { d: d, i: i, b: bs[i] }; } return null; }
+  function overlaps(bars, nb, skipId) { return bars.some(function (o) { return o.id !== skipId && o.st === nb.st && o.s < nb.e && nb.s < o.e; }); }
+  function inRange(b) { return b.s >= A.t0 && b.e <= A.t1 && b.e - b.s >= 1; }
+  function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+  /** 帯を置き換える（日・人を替えるときも）。重なる・枠の外なら置かずに理由を返す。手で直した帯は fix（提案で上書きしない） */
+  function putBar(id, nb, toDay, label) {
+    var f = findBar(id); if (!f) return '帯が見つかりません';
+    var d2 = toDay === undefined ? f.d : toDay;
+    nb = C.clone(nb); nb.id = id; nb.fix = true;
+    if (!inRange(nb)) return '表の時間の外です';
+    if (overlaps(A.W.days[d2], nb, id)) return '同じ人の帯と重なります';
+    if (d2 === f.d && same(nb, f.b)) return '';
+    change(function (days) {
+      days[f.d].splice(f.i, 1);
+      days[d2].push(nb); days[d2].sort(function (x, y) { return x.s - y.s; });
+      return f.d === d2 ? [f.d] : [f.d, d2];
+    }, label);
+    return '';
+  }
+  function firstTask(p) {
+    var act = activeTasks(), mine = act.filter(function (t) { return (p.jobs || []).indexOf(t.id) >= 0; });
+    var t = mine.filter(function (x) { return x.kind === 'reg'; })[0] || mine[0] || C.regTask(act) || act[0];
+    return t ? t.id : '';
+  }
+  function contractBar(pid, s, id) {
+    var p = staffOf(pid); if (!p) return null;
+    var c = C.contractOf(p, A.ctx.P), L2 = C.lenForWork(c.daySlots, A.ctx.P);
+    s = Math.max(A.t0, Math.min(s, A.t1 - L2));
+    return C.makeBar({ id: id, st: pid, s: s, W: c.daySlots, task: firstTask(p) }, A.ctx.P);
+  }
+  function placeFor(pid, s, d) {
+    var b = contractBar(pid, s, barId()); if (!b) return '人が見つかりません';
+    b.fix = true;
+    if (!inRange(b)) return '表の時間の外です';
+    if (overlaps(A.W.days[d], b, null)) return '同じ人の帯と重なります';
+    change(function (days) { days[d].push(b); days[d].sort(function (x, y) { return x.s - y.s; }); return [d]; }, '置く');
+    return '';
+  }
+  function removeBar(id) { var f = findBar(id); if (!f) return; change(function (days) { days[f.d].splice(f.i, 1); return [f.d]; }, '消す'); if (A.sel === id) A.sel = null; }
+  function undoRedo(from, to) {
+    var x = from.pop(); if (!x) return;
+    to.push({ days: snap(), changed: x.changed, label: x.label });
+    A.W.days = x.days; x.changed.forEach(function (d) { A.dirty[d] = true; });
+    if (A.sel && !findBar(A.sel)) A.sel = null;
+    scheduleSave(); renderShift();
+  }
+  function undoToast(msg) { toast(msg, { label: '元に戻す', fn: function () { undoRedo(A.undo, A.redo); } }); }
+  $('undo').addEventListener('click', function () { undoRedo(A.undo, A.redo); });
+  $('redo').addEventListener('click', function () { undoRedo(A.redo, A.undo); });
+  $('resize').addEventListener('change', function () { A.resize = this.checked; renderShift(); });
+  document.querySelectorAll('#views button').forEach(function (b) { b.addEventListener('click', function () { A.view = b.getAttribute('data-v'); savePref(); renderShift(); }); });
+  $('propose').addEventListener('click', function () {
+    if (!A.W || !can('edit')) return;
+    var t0 = performance.now();
+    var ctx = { store: A.ctx.store, tasks: A.ctx.tasks, staff: A.ctx.staff.filter(function (p) { return !p.off; }), rules: A.ctx.rules, pos: A.ctx.pos, P: A.ctx.P };
+    var keep = 0; A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.fix) keep++; }); });
+    var out = C.propose(ctx, { days: A.W.days }, function () { return barId(); });
+    var changed = [];
+    for (var d = 0; d < 7; d++) if (!same(out[d], A.W.days[d])) changed.push(d);
+    if (changed.length) change(function (days) { changed.forEach(function (k) { days[k] = out[k]; }); return changed; }, '提案');
+    A.sel = null;
+    renderShift();
+    mark('提案', performance.now() - t0);
+    if (changed.length) undoToast('契約どおりに置きました' + (keep ? '（手で直した帯 ' + keep + ' 本はそのまま）' : '') + '。足りない所は赤で残ります。');
+    else toast('置き直す所はありませんでした（手で直した帯はそのまま）。');
+  });
+
+  // ================================================================ 帯を押した行のすぐ下の「直す欄」（キーボード・タッチの道もここ）
+  function timeSelect(val, lo, hi, onch, label) {
+    var s = h('select', { 'aria-label': label, onchange: function () { onch(Number(this.value)); } });
+    for (var t = lo; t <= hi; t++) s.appendChild(h('option', { value: String(t), text: hm(t), selected: t === val }));
+    return s;
+  }
+  function detailRow(p) {
+    var f = findBar(A.sel), b = f.b, d = f.d, ed = can('edit') && !p.masked;
+    var x = A.sum && A.sum.persons[p.id], c = C.contractOf(p, A.ctx.P);
+    var work = C.workOf(b), dp = h('div', { class: 'dp', id: 'detail' });
+    var ws = A.warn.filter(function (v) { return v.id === b.id; });
+    var mine = 0; dayBars(d).forEach(function (o) { if (o.st === b.st) mine += C.workOf(o); });
+    dp.appendChild(h('div', { class: 'info' }, p.name + '　' + C.dayLabel(A.week, d) + '　' + hm(b.s) + '〜' + hm(b.e) + '（休憩 ' + (b.bl * 15) + '分）　実働 ' + H(work) + 'h' + (mine !== work ? '（この日 ' + H(mine) + 'h）' : '') + '　契約 ' + H(c.daySlots) + 'h　',
+      x && x.diff[d] !== null ? (x.diff[d] === 0 ? h('span', { class: 'bd ok', text: '契約どおり' }) : badge(x.diff[d], 'd')) : null));
+    if (ws.length) dp.appendChild(h('div', { class: 'why', text: '見張り: ' + ws.map(function (v) { return v.msg; }).join('・') }));
+    if (!ed) return h('tr', { class: 'detail' }, h('th', { class: 'lc', text: '帯の中身' }), h('td', { colspan: A.segs.length }, dp));
+    function after(r, focusId) { if (r) toast(r + '（元のままです）'); renderShift(); var el = A.barEls[focusId || A.sel]; if (el) el.focus({ preventScroll: true }); }
+    function mv(ds) { after(putBar(b.id, C.moveBar(b, ds), undefined, '動かす')); }
+    var ps = people().filter(function (q) { return !q.masked; });
+    var who = h('select', { 'aria-label': '人を替える', onchange: function () { var nb = C.clone(b); nb.st = this.value; after(putBar(b.id, nb, undefined, '人を替える')); } });
+    ps.forEach(function (q) { who.appendChild(h('option', { value: q.id, text: q.name, selected: q.id === b.st })); });
+    dp.appendChild(h('div', { class: 'g' }, h('b', { text: '動かす' }),
+      h('button', { type: 'button', class: 'btn sm', text: '◀ 15分', onclick: function () { mv(-1); } }),
+      h('button', { type: 'button', class: 'btn sm', text: '15分 ▶', onclick: function () { mv(1); } }),
+      h('button', { type: 'button', class: 'btn sm', text: '前の日へ', disabled: d === 0, onclick: function () { var r = putBar(b.id, b, d - 1, '日を替える'); if (!r) A.day = d - 1; after(r); } }),
+      h('button', { type: 'button', class: 'btn sm', text: '次の日へ', disabled: d === 6, onclick: function () { var r = putBar(b.id, b, d + 1, '日を替える'); if (!r) A.day = d + 1; after(r); } }),
+      '人', who));
+    dp.appendChild(h('div', { class: 'g' }, h('b', { text: '時間を変える' }),
+      '始め', timeSelect(b.s, A.t0, b.e - 1, function (v) { after(putBar(b.id, C.setRange(b, v, b.e, A.ctx.P), undefined, '時間を変える')); }, '始めの時刻'),
+      '終わり', timeSelect(b.e, b.s + 1, A.t1, function (v) { after(putBar(b.id, C.setRange(b, b.s, v, A.ctx.P), undefined, '時間を変える')); }, '終わりの時刻'),
+      work !== c.daySlots ? h('button', { type: 'button', class: 'btn sm', text: '契約の長さに戻す（' + H(c.daySlots) + 'h）', onclick: function () { var nb = contractBar(b.st, b.s, b.id); after(putBar(b.id, C.setRange(b, nb.s, nb.e, A.ctx.P), undefined, '契約の長さに戻す')); } }) : null));
+    if (b.bl) dp.appendChild(h('div', { class: 'g' }, h('b', { text: '休憩' }),
+      h('button', { type: 'button', class: 'btn sm', text: '◀ 早く', onclick: function () { after(putBar(b.id, C.moveBreak(b, -1), undefined, '休憩を動かす')); } }),
+      h('button', { type: 'button', class: 'btn sm', text: '遅く ▶', onclick: function () { after(putBar(b.id, C.moveBreak(b, 1), undefined, '休憩を動かす')); } })));
+    var tsel = h('select', { 'aria-label': '塗る作業' }); activeTasks().forEach(function (t) { tsel.appendChild(h('option', { value: t.id, text: t.name, selected: A.brush === t.id })); });
+    var pa = b.s, pz = Math.min(b.e, b.s + 4);
+    dp.appendChild(h('div', { class: 'g' }, h('b', { text: '作業を塗る' }), tsel,
+      timeSelect(pa, b.s, b.e - 1, function (v) { pa = v; }, '塗る始め'), '〜', timeSelect(pz, b.s + 1, b.e, function (v) { pz = v; }, '塗る終わり'),
+      h('button', { type: 'button', class: 'btn sm', text: '塗る', onclick: function () { if (pz <= pa) { toast('終わりを始めより後にします'); return; } after(putBar(b.id, C.paint(b, pa, pz, tsel.value), undefined, '塗る')); } })));
+    dp.appendChild(h('div', { class: 'g' }, h('button', { type: 'button', class: 'btn sm warn', text: '帯を消す', onclick: function () { removeBar(b.id); renderShift(); undoToast('帯を消しました'); } }),
+      h('button', { type: 'button', class: 'btn sm', text: '閉じる', onclick: function () { var id = A.sel; A.sel = null; renderShift(); var el = A.barEls[id]; if (el) el.focus({ preventScroll: true }); } })));
+    return h('tr', { class: 'detail' }, h('th', { class: 'lc', text: '直す（キーボード・タッチでも）' }), h('td', { colspan: A.segs.length }, dp));
+  }
+
+  // ================================================================ ドラッグ（本物のマウス・ペン。指は押して選ぶ）
+  var D = null, rafId = 0, lastEv = null;
+  function laneRect() { var k = Object.keys(A.laneEls)[0]; return k ? A.laneEls[k].getBoundingClientRect() : null; }
+  function slotAt(x, r) { r = r || laneRect(); return r ? Math.floor((x - r.left) / A.w) + A.t0 : A.t0; }
+  function hitAt(x, y) {
+    var e = document.elementFromPoint(x, y); if (!e) return {};
+    var day = e.closest('.day'); if (day) return { day: Number(day.getAttribute('data-d')) };
+    var bar = e.closest('.bar');
+    var tr = e.closest('tr[data-pid]'); if (tr && $('gbody').contains(tr)) return { pid: tr.getAttribute('data-pid'), lane: !!e.closest('td.lane'), bar: bar ? bar.getAttribute('data-id') : null };
+    return {};
+  }
+  document.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0 || !A.W || A.screen !== 'shift') return;
+    var t = e.target;
+    var chip = t.closest && t.closest('.chip');
+    if (chip && can('edit')) { D = { kind: 'chip', task: chip.getAttribute('data-task'), x0: e.clientX, y0: e.clientY, el: chip, on: false }; e.preventDefault(); return; }
+    if (!t.closest || !$('gbody').contains(t)) return;
+    var grip = t.closest('.grip');
+    if (grip) { D = { kind: 'place', pid: grip.getAttribute('data-pid'), x0: e.clientX, y0: e.clientY, el: grip, on: false }; e.preventDefault(); return; }
+    var barE = t.closest('.bar');
+    if (barE) {
+      var f = findBar(barE.getAttribute('data-id')); if (!f) return;
+      var p = staffOf(f.b.st), touch = e.pointerType === 'touch', rh = t.closest('.rh');
+      var kind = !can('edit') || (p && p.masked) || touch ? 'click' : A.brush ? 'paint' : (rh && A.resize) ? 'resize' : 'move';
+      var r = laneRect(), s0 = slotAt(e.clientX, r);
+      D = { kind: kind, id: f.b.id, d: f.d, b0: C.clone(f.b), side: rh ? rh.getAttribute('data-side') : '', x0: e.clientX, y0: e.clientY, el: barE, on: false, off: s0 - f.b.s, from: s0 };
+      if (kind !== 'click') e.preventDefault();
+      return;
+    }
+    var lane = t.closest('td.lane');
+    if (lane && A.place && can('edit')) { e.preventDefault(); commitPlace(A.place, slotAt(e.clientX) - Math.floor(placeLen() / 2)); }
+  });
+  document.addEventListener('pointermove', function (e) {
+    if (A.place && !D && A.screen === 'shift' && e.target.closest && e.target.closest('td.lane')) { A.placeS = clampPlace(slotAt(e.clientX) - Math.floor(placeLen() / 2)); drawGhost(); }
+    if (!D) return;
+    if (!D.on) { if (Math.abs(e.clientX - D.x0) + Math.abs(e.clientY - D.y0) < 5 || D.kind === 'click') return; D.on = true; startDrag(); }
+    lastEv = { x: e.clientX, y: e.clientY };
+    if (!rafId) rafId = requestAnimationFrame(frame);
+  });
+  document.addEventListener('pointerup', function (e) {
+    if (!D) return;
+    var d = D; D = null; if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    var t0 = performance.now();
+    if (!d.on) {
+      if (d.kind === 'chip') { A.brush = A.brush === d.task ? null : d.task; renderChips(); renderShift(); return; }
+      if (d.kind === 'place') { A.place = A.place === d.pid ? null : d.pid; A.placeS = defaultPlaceS(A.place); A.sel = null; renderShift(); focusGhost(); return; }
+      if (d.kind === 'paint') { var f0 = findBar(d.id); if (f0) { var a0 = Math.max(f0.b.s, Math.min(d.from, f0.b.e - 1)); commitResult(putBar(d.id, C.paint(f0.b, a0, Math.min(f0.b.e, a0 + 4), A.brush), undefined, '塗る'), t0, '', [f0.b.st]); } return; }
+      A.sel = A.sel === d.id ? null : d.id; renderShift(); var el = A.barEls[d.id]; if (el) el.focus({ preventScroll: true }); return;
+    }
+    if (!lastEv || lastEv.x !== e.clientX || lastEv.y !== e.clientY) { D = d; lastEv = { x: e.clientX, y: e.clientY }; frame(); D = null; }
+    endDrag(d, { x: e.clientX, y: e.clientY }, t0);
+  });
+  document.addEventListener('pointercancel', function () { if (D) { D = null; $('drag').hidden = true; renderShift(); } });
+  function startDrag() {
+    if (D.kind === 'move' || D.kind === 'resize' || D.kind === 'paint') D.el.classList.add('drag');
+    if (D.kind === 'chip') { var t = taskOf(D.task), dg = $('drag'); dg.textContent = t.name + 'を塗る'; dg.style.background = t.color; dg.hidden = false; }
+    if (D.kind === 'place') { A.place = D.pid; A.sel = null; var ln = A.laneEls[D.pid]; if (ln && !$('ghost')) ln.appendChild(h('div', { class: 'ghost', id: 'ghost' })); $('grid').classList.add('place'); }
+  }
+  function frame() {
+    rafId = 0; if (!D || !lastEv) return;
+    var t0 = performance.now(), x = lastEv.x, y = lastEv.y, r = laneRect(), s = slotAt(x, r);
+    autoScroll(y);
+    var old = document.querySelector('.day.drop'); if (old) old.classList.remove('drop');
+    if (D.kind === 'move') {
+      var hit = hitAt(x, y), b = C.moveBar(D.b0, s - D.off - D.b0.s);
+      if (b.s < A.t0) b = C.moveBar(b, A.t0 - b.s); if (b.e > A.t1) b = C.moveBar(b, A.t1 - b.e);
+      if (hit.pid && staffOf(hit.pid) && !staffOf(hit.pid).masked) b.st = hit.pid; else if (D.nb) b.st = D.nb.st;
+      D.nb = b; D.toDay = hit.day !== undefined && hit.day !== D.d ? hit.day : undefined;
+      if (D.toDay !== undefined) { var ch = document.querySelector('.day[data-d="' + D.toDay + '"]'); if (ch) ch.classList.add('drop'); }
+      var ln = A.laneEls[b.st]; if (ln && D.el.parentNode !== ln) ln.appendChild(D.el);
+      D.el.style.left = ((b.s - A.t0) * A.w) + 'px';
+      if (sameFrame('m' + b.s + '|' + b.st + '|' + D.toDay)) return done(t0);   // 同じコマの中の動き＝計算し直さない
+      preview(D.toDay !== undefined ? removeFrom(D.d, D.id) : replaceIn(D.d, D.id, b));
+    } else if (D.kind === 'resize') {
+      var b0 = D.b0, ns = D.side === 'l' ? Math.min(Math.max(A.t0, s), b0.e - 1) : b0.s, ne = D.side === 'r' ? Math.max(Math.min(A.t1, s + 1), b0.s + 1) : b0.e;
+      if (sameFrame('r' + ns + '|' + ne)) return done(t0);
+      var nb = C.setRange(b0, ns, ne, A.ctx.P); D.nb = nb; drawBar(D.el, nb); preview(replaceIn(D.d, D.id, nb));
+    } else if (D.kind === 'paint') {
+      var a = Math.max(D.b0.s, Math.min(D.from, s)), z = Math.min(D.b0.e, Math.max(D.from, s) + 1);
+      if (sameFrame('p' + a + '|' + z)) return done(t0);
+      var pb = C.paint(D.b0, a, z, A.brush); D.nb = pb; drawBar(D.el, pb); D.el.appendChild(h('div', { class: 'paintsel', style: { left: ((a - D.b0.s) * A.w) + 'px', width: ((z - a) * A.w) + 'px' } })); preview(replaceIn(D.d, D.id, pb));
+    } else if (D.kind === 'chip') {
+      var dg = $('drag'); dg.style.transform = 'translate(' + (x + 12) + 'px,' + (y + 10) + 'px)';
+      var hb = hitAt(x, y); var ps0 = document.querySelector('.paintsel'); if (ps0) ps0.parentNode.removeChild(ps0);
+      D.target = null;
+      if (hb.bar) { var f = findBar(hb.bar); if (f && f.d === A.day) { var a2 = Math.max(f.b.s, Math.min(s, f.b.e - 1)), z2 = Math.min(f.b.e, a2 + 4); D.target = { id: f.b.id, a: a2, z: z2 }; A.barEls[f.b.id].appendChild(h('div', { class: 'paintsel', style: { left: ((a2 - f.b.s) * A.w) + 'px', width: ((z2 - a2) * A.w) + 'px' } })); } }
+    } else if (D.kind === 'place') {
+      A.placeS = clampPlace(s - Math.floor(placeLen() / 2));
+      if (sameFrame('g' + A.placeS)) return done(t0);
+      drawGhost();
+      var gb = ghostBar(); preview(gb ? replaceIn(A.day, null, gb) : dayBars(A.day));
+    }
+    done(t0);
+  }
+  function sameFrame(k) { if (D.fk === k) return true; D.fk = k; return false; }
+  function done(t0) { var ms = performance.now() - t0; PERF.frames.push(Math.round(ms * 100) / 100); if (PERF.frames.length > 3000) PERF.frames.shift(); }
+  function replaceIn(d, id, nb) { var out = dayBars(d).filter(function (o) { return o.id !== id; }); if (nb) out.push(nb); return out; }
+  function removeFrom(d, id) { return dayBars(d).filter(function (o) { return o.id !== id; }); }
+  function preview(bars) { refreshCalc({ d: A.day, bars: bars }); }
+  function autoScroll(y) { var wr = $('gridwrap'), r = wr.getBoundingClientRect(); if (y < r.top + 80 && y > r.top - 400 && wr.scrollTop > 0) wr.scrollTop -= 8; else if (y > r.bottom - 24 && y < r.bottom + 200) wr.scrollTop += 8; }
+  function endDrag(d, pt, t0) {
+    $('drag').hidden = true;
+    var dr = document.querySelector('.day.drop'); if (dr) dr.classList.remove('drop');
+    var ps = document.querySelector('.paintsel'); if (ps) ps.parentNode.removeChild(ps);
+    if (d.kind === 'move' && d.nb) {
+      // 曜日の札へ＝同じ人・同じ時刻のまま、その日へ（途中で通った行の人には替えない）
+      if (d.toDay !== undefined) { var nb = C.clone(d.b0); var r = putBar(d.id, nb, d.toDay, '日を替える'); commitResult(r, t0, r ? '' : C.DAYS[d.toDay] + '曜へ動かしました', [d.b0.st, d.nb.st]); return; }
+      commitResult(putBar(d.id, d.nb, undefined, '動かす'), t0, '', [d.b0.st, d.nb.st]); return;
+    }
+    if ((d.kind === 'resize' || d.kind === 'paint') && d.nb) { commitResult(putBar(d.id, d.nb, undefined, d.kind === 'resize' ? '時間を変える' : '塗る'), t0, '', [d.b0.st]); return; }
+    if (d.kind === 'chip') { if (d.target) { var f = findBar(d.target.id); commitResult(putBar(d.target.id, C.paint(f.b, d.target.a, d.target.z, d.task), undefined, '塗る'), t0, '', [f.b.st]); } else renderShift(); return; }
+    if (d.kind === 'place') { var hit = hitAt(pt.x, pt.y); if (hit.pid) commitPlace(d.pid, A.placeS, t0); else { A.place = null; renderShift(); } return; }
+    renderShift();
+  }
+  /** 置いた・動かした後は、かかわる人の行だけ描き直す（全部を作り直さない）。直す欄が開いているときは全部 */
+  function patchLanes(pids) {
+    var bars = dayBars(A.day), seen = {};
+    pids.forEach(function (pid) {
+      var lane = A.laneEls[pid]; if (!lane || seen[pid]) return; seen[pid] = true;
+      Array.prototype.slice.call(lane.querySelectorAll('.bar,.ghost')).forEach(function (n) { n.parentNode.removeChild(n); });
+      bars.forEach(function (b) { if (b.st === pid) lane.appendChild(barEl(b)); });
+    });
+    $('grid').classList.toggle('place', !!A.place); $('grid').classList.toggle('brush', !!A.brush);
+    renderBand(); refreshCalc();
+  }
+  function commitResult(r, t0, okMsg, pids) {
+    var ok = pids && !A.sel && !A.place && pids.every(function (p) { return A.laneEls[p]; }) && !$('detail');
+    if (ok) patchLanes(pids); else renderShift();
+    var ms = performance.now() - t0; PERF.drops.push(Math.round(ms * 10) / 10);
+    if (r) toast(r + '（元のままです）'); else if (okMsg) undoToast(okMsg);
+  }
+  // 置く（つかんで離す・押して選んでから置き先を押す・キーボード）
+  function placeLen() { var p = staffOf(A.place || (D && D.pid)); return p ? C.lenForWork(C.contractOf(p, A.ctx.P).daySlots, A.ctx.P) : 0; }
+  function clampPlace(s) { return Math.max(A.t0, Math.min(s, A.t1 - placeLen())); }
+  function defaultPlaceS(pid) { var p = pid && staffOf(pid); var av = p && C.availOf(p, A.day); return av ? Math.max(av[0], A.ctx.store.open) : A.ctx.store.open; }
+  function ghostBar() { return A.place ? contractBar(A.place, A.placeS, 'ghost') : null; }
+  function drawGhost() {
+    var g = $('ghost'), b = ghostBar(); if (!g || !b) return;
+    g.style.left = ((b.s - A.t0) * A.w) + 'px'; g.style.width = ((b.e - b.s) * A.w - 1) + 'px';
+    var bad = overlaps(dayBars(A.day), b, null);
+    g.classList.toggle('bad', bad);
+    g.textContent = hm(b.s) + '–' + hm(b.e) + '（実働 ' + H(C.workOf(b)) + 'h）' + (bad ? ' 重なる' : '');
+  }
+  function focusGhost() { if (!A.place) return; A.placeS = clampPlace(A.placeS); drawGhost(); var g = $('ghost'); if (g) g.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  function commitPlace(pid, s, t0) {
+    t0 = t0 || performance.now();
+    A.placeS = s;
+    var r = placeFor(pid, clampPlace(s), A.day);
+    A.place = null;
+    commitResult(r, t0, '', [pid]);
+  }
+  function renderModeHint() {
+    var m = $('modeHint');
+    if (A.place) { var p = staffOf(A.place); m.hidden = false; m.textContent = (p ? p.name : '') + 'を契約の長さで置きます: 行の時刻を押す（キーボードは ← → で動かして Enter・Esc でやめる）'; }
+    else if (A.brush) { var t = taskOf(A.brush); m.hidden = false; m.textContent = (t ? t.name : '') + 'で塗ります: 帯をなぞる（押すだけ＝そこから1時間）・もう一度札を押すとやめる'; }
+    else m.hidden = true;
+  }
+  function renderChips() {
+    var box = $('chips'); clear(box);
+    if (!A.ctx) return;
+    activeTasks().forEach(function (t) { box.appendChild(h('button', { type: 'button', class: 'chip', 'data-task': t.id, style: { background: t.color }, 'aria-pressed': String(A.brush === t.id), title: '帯へ持っていって離す＝そこから1時間を塗る。押す＝なぞって塗る' }, t.name, h('span', { class: 'k', text: t.kind === 'reg' ? 'レジ' : t.kind === 'att' ? '見守り' : '' }))); });
+    renderModeHint();
+  }
+  $('chips').addEventListener('keydown', function (e) { var c = e.target.closest('.chip'); if (c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); var id = c.getAttribute('data-task'); A.brush = A.brush === id ? null : id; renderChips(); renderShift(); var c2 = document.querySelector('.chip[data-task="' + id + '"]'); if (c2) c2.focus(); } });
+
+  // ---- キーボード（帯: Enter＝直す欄・← →＝15分（Shift で1時間）・Alt+↑↓＝人・PageUp/Down＝日・Delete＝消す／置く: Enter＝選ぶ → ← → → Enter）
+  document.addEventListener('keydown', function (e) {
+    if (A.screen !== 'shift' || !A.W || $('gd').open) return;
+    var tag = (e.target.tagName || '').toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'y') && tag !== 'input' && tag !== 'select') { e.preventDefault(); if (e.key === 'z') undoRedo(A.undo, A.redo); else undoRedo(A.redo, A.undo); return; }
+    if (e.key === 'Escape') { if (A.place || A.brush || A.sel) { A.place = null; A.brush = null; A.sel = null; renderChips(); renderShift(); } return; }
+    var onGrip = e.target.classList && e.target.classList.contains('grip');
+    if (A.place && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || (e.key === 'Enter' && (!onGrip || e.target.getAttribute('data-pid') === A.place)))) {
+      e.preventDefault();
+      if (e.key === 'Enter') { var pid0 = A.place; commitPlace(pid0, A.placeS); var nb0 = lastBarOf(pid0); if (nb0) refocus(nb0.id); return; }
+      A.placeS = clampPlace(A.placeS + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 4 : 1)); drawGhost(); preview(replaceIn(A.day, null, ghostBar())); return;
+    }
+    if (onGrip && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); var pid = e.target.getAttribute('data-pid'); A.place = A.place === pid ? null : pid; A.placeS = defaultPlaceS(pid); A.sel = null; renderShift(); focusGhost(); var g2 = document.querySelector('.grip[data-pid="' + pid + '"]'); if (g2) g2.focus({ preventScroll: true }); return; }
+    var be = e.target.closest && e.target.closest('.bar'); if (!be) return;
+    var id = be.getAttribute('data-id'), f = findBar(id); if (!f) return;
+    var r = null;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); A.sel = A.sel === id ? null : id; renderShift(); refocus(id); return; }
+    if (!can('edit')) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); r = putBar(id, C.moveBar(f.b, (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 4 : 1)), undefined, '動かす'); }
+    else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault(); var ps = people().filter(function (q) { return !q.masked; }), k = ps.map(function (q) { return q.id; }).indexOf(f.b.st) + (e.key === 'ArrowUp' ? -1 : 1);
+      if (k < 0 || k >= ps.length) return; var nb = C.clone(f.b); nb.st = ps[k].id; r = putBar(id, nb, undefined, '人を替える');
+    }
+    else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); var d2 = f.d + (e.key === 'PageUp' ? -1 : 1); if (d2 < 0 || d2 > 6) return; r = putBar(id, f.b, d2, '日を替える'); if (!r) A.day = d2; }
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeBar(id); renderShift(); undoToast('帯を消しました'); return; }
+    else return;
+    if (r) toast(r + '（元のままです）');
+    renderShift(); refocus(id);
+  });
+  function lastBarOf(pid) { var l = null; dayBars(A.day).forEach(function (b) { if (b.st === pid && b.fix) l = b; }); return l; }
+  function refocus(id) { var el = A.barEls[id]; if (el) el.focus({ preventScroll: false }); }
+
+  // ================================================================ 自動保存（手が止まって 0.7 秒・曜日ごとの版・送り番号）
+  function setSave(kind, text) { var s = $('save'); clear(s); s.className = 'savest ' + (kind || ''); if (kind === 'busy') s.appendChild(h('span', { class: 'spin' })); s.appendChild(document.createTextNode(text || '')); }
+  function scheduleSave() { clearTimeout(A.saveTimer); setSave('busy', '保存を待っています…'); A.saveTimer = setTimeout(flush, SAVE_WAIT); }
+  async function flush(opt) {
+    clearTimeout(A.saveTimer);
+    if (A.saving || !A.W) return;
+    if (D && D.on && !(opt && opt.keepalive)) { A.saveTimer = setTimeout(flush, 300); return; }   // ドラッグ中は窓口に行かない（離してから送る）
+    var ds = Object.keys(A.dirty).map(Number).filter(function (d) { return !A.conflict[d]; });
+    if (!ds.length) { if (!Object.keys(A.dirty).length && !Object.keys(A.mdirty).length && !A.saving) { var s0 = $('save'); if (/待って|保存中/.test(s0.textContent)) setSave('ok', '✓ 自動保存 ' + nowHm()); } return; }
+    var W = A.W, code = A.code, week = A.week;   // 送る時の店と週を、ここで決める（送っている間に週を替えても正しい行へ）
+    var body = { store: code, week: week, opId: rid('s'), days: ds.map(function (d) { return { d: d, ver: W.ver[d], bars: W.days[d] }; }) };
+    ds.forEach(function (d) { delete A.dirty[d]; });
+    A.saving = true; setSave('busy', '保存中…');
+    var t0 = performance.now(), again = false;
+    try {
+      var r = await callGAS('saveDays', body, opt);
+      r.saved.forEach(function (d) { W.ver[d] = r.ver[d]; });
+      (r.conflicts || []).forEach(function (c) { if (A.W === W) A.conflict[c.d] = c; else { W.days[c.d] = c.bars; W.ver[c.d] = c.ver; } });
+      if ((r.conflicts || []).length) renderNotice();
+      setSave('ok', '✓ 自動保存 ' + nowHm());
+      mark('保存', performance.now() - t0);
+    } catch (e) {
+      ds.forEach(function (d) { if (A.W === W) A.dirty[d] = true; });
+      setSave('ng', '⚠ 保存できませんでした（' + e.message + '）');
+      if (retryable(e)) { clearTimeout(A.retryTimer); A.retryTimer = setTimeout(function () { flush(); }, 5000); }
+      else if (e.code === 'INPUT') { toast('保存できない形でした: ' + e.message + '（元に戻すで戻せます）'); ds.forEach(function (d) { delete A.dirty[d]; }); }
+    } finally {
+      A.saving = false;
+      again = Object.keys(A.dirty).some(function (d) { return !A.conflict[d]; });
+    }
+    if (again) scheduleSave();
+  }
+  function nowHm() { var d = new Date(); return d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2); }
+  async function flushAll() { await flush(); await flushMasters(); }
+  window.addEventListener('pagehide', function () { if (Object.keys(A.dirty).length) flush({ keepalive: true }); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { flush({ keepalive: true }); flushMasters(); } });
+  window.addEventListener('beforeunload', function (e) { if (Object.keys(A.dirty).length || A.saving || Object.keys(A.mdirty).length) { e.preventDefault(); e.returnValue = ''; } });
+  // ほかの人が先に直した日（上書きしないで選ばせる）
+  function showNotice(msg, acts) { var n = $('notice'); clear(n); n.removeAttribute('data-k'); n.appendChild(h('div', { text: msg })); if (acts) n.appendChild(h('div', { class: 'row' }, acts.map(function (a) { return h('button', { type: 'button', class: 'btn sm' + (a.pri ? ' pri' : ''), text: a.label, onclick: a.fn }); }))); n.hidden = false; }
+  function renderNotice() {
+    var ds = Object.keys(A.conflict).map(Number);
+    if (!ds.length) { if ($('notice').getAttribute('data-k') === 'conflict') $('notice').hidden = true; return; }
+    var d = ds[0], c = A.conflict[d];
+    showNotice(C.DAYS[d] + '曜は、ほかの人が先に直しました（いまはどちらも消していません）。どちらにしますか。', [
+      { label: 'ほかの人の直しにする', pri: true, fn: function () { A.W.days[d] = c.bars; A.W.ver[d] = c.ver; delete A.conflict[d]; delete A.dirty[d]; A.undo = []; A.redo = []; renderShift(); toast(C.DAYS[d] + '曜を、ほかの人の直しにしました'); } },
+      { label: '自分の直しで上書きする', fn: function () { A.W.ver[d] = c.ver; delete A.conflict[d]; A.dirty[d] = true; scheduleSave(); renderShift(); } }
+    ]);
+    $('notice').setAttribute('data-k', 'conflict');
+  }
+
+  // ================================================================ 2〜4 マスター（打つと自動で保存・版つき）
+  var MNAME = { store: '店', tasks: '作業', staff: '人', rules: '必要な人数', params: '決まり', wages: '時給' };
+  function master(kind) { return A.S.masters[kind]; }
+  function editMaster(kind, data, errEl) {
+    var m = A.S.masters[kind], ref = { tasks: master('tasks').data };
+    if (kind === 'tasks' || kind === 'staff') ref.prevIds = (m.saved || m.data || []).map(function (x) { return x.id; });
+    var ck = C.checkMaster(kind, data, ref);
+    if (!ck.ok) { $(errEl).textContent = '⚠ ' + ck.msg + '（直すと保存します）'; return false; }
+    $(errEl).textContent = '';
+    if (!m.saved) m.saved = C.clone(m.data);
+    m.data = ck.data;
+    A.mdirty[kind] = errEl;
+    rebuildCtx(); buildIndex();
+    clearTimeout(A.mtimer[kind]); setSave('busy', '保存を待っています…');
+    A.mtimer[kind] = setTimeout(function () { A.mtimer[kind] = 0; saveMaster(kind); }, SAVE_WAIT);
+    return true;
+  }
+  async function saveMaster(kind) {
+    clearTimeout(A.mtimer[kind]); A.mtimer[kind] = 0;
+    if (A.msaving[kind] || !A.mdirty[kind]) return;
+    var m = A.S.masters[kind], errEl = A.mdirty[kind], code = A.code;
+    delete A.mdirty[kind]; A.msaving[kind] = true; setSave('busy', '保存中…');
+    var t0 = performance.now();
+    try {
+      var r = await callGAS('saveMaster', { store: code, kind: kind, ver: m.ver, data: m.data, opId: rid('m') });
+      if (A.code !== code) return;
+      if (r.conflict) {
+        var box = $(errEl); clear(box);
+        box.appendChild(document.createTextNode('ほかの人が先に「' + MNAME[kind] + '」を直しました。'));
+        box.appendChild(h('button', { type: 'button', class: 'btn sm', text: 'ほかの人の直しにする', onclick: function () { m.data = r.data; m.ver = r.ver; delete m.saved; clear(box); rebuildCtx(); showScreen(A.screen, { noPush: true, keepScroll: true }); } }));
+        box.appendChild(h('button', { type: 'button', class: 'btn sm', text: '自分の直しで上書きする', onclick: function () { m.ver = r.ver; clear(box); A.mdirty[kind] = errEl; saveMaster(kind); } }));
+        setSave('ng', '⚠ 食い違い（表の下の知らせ）');
+        return;
+      }
+      m.ver = r.ver; delete m.saved;
+      setSave('ok', '✓ 自動保存 ' + nowHm());
+      mark('マスターの保存', performance.now() - t0);
+    } catch (e) {
+      A.mdirty[kind] = errEl; $(errEl).textContent = '⚠ 保存できませんでした: ' + e.message;
+      setSave('ng', '⚠ 保存できませんでした');
+      if (retryable(e)) A.mtimer[kind] = setTimeout(function () { A.mtimer[kind] = 0; saveMaster(kind); }, 5000);
+    } finally { A.msaving[kind] = false; }
+    if (A.mdirty[kind] && !A.mtimer[kind]) A.mtimer[kind] = setTimeout(function () { A.mtimer[kind] = 0; saveMaster(kind); }, SAVE_WAIT);
+  }
+  async function flushMasters() { var ks = Object.keys(A.mdirty); for (var i = 0; i < ks.length; i++) await saveMaster(ks[i]); }
+  function ro() { return !can('edit'); }
+  function txt(v, on, o) { o = o || {}; return h('input', { type: 'text', value: v === null || v === undefined ? '' : String(v), class: o.cls || '', maxlength: String(o.max || 30), 'aria-label': o.label, disabled: ro() || o.disabled, placeholder: o.ph || '', onchange: function () { on(this.value, this); } }); }
+  function numIn(v, on, o) { o = o || {}; return h('input', { type: 'text', inputmode: 'decimal', class: 'num', value: v === null || v === undefined ? '' : String(v), maxlength: '8', 'aria-label': o.label, disabled: ro() || o.disabled, placeholder: o.ph || '', onchange: function () { var s = this.value.normalize('NFKC').trim(); var n = s === '' ? null : Number(s); if (n !== null && !isFinite(n)) { this.classList.add('bad'); return; } this.classList.remove('bad'); on(n, this); } }); }
+  function rangeTxt(a) { return a ? hm(a[0]) + '-' + hm(a[1]) : ''; }
+  function headRow(names) { return h('thead', null, h('tr', null, names.map(function (x, k) { return h('th', { class: k ? null : 'stick', scope: 'col', text: x }); }))); }
+  // ---- 2 必要な人数
+  function renderNeed() {
+    var pos = A.S.pos;
+    $('needLead').textContent = pos ? 'レジは POS の客の数（' + (pos.at || '取り込み済み') + '）から、待ちの目安を満たす台数を出し、下の行の人数を足します。ほかの作業は下の行の人数だけ。' : 'POS の客の数がまだ入っていません。レジも、下の行の人数だけを使います。';
+    var wrap = $('needWrap'); clear(wrap);
+    var rows = C.clone(master('rules').data), ts = A.ctx.tasks;
+    function save() { editMaster('rules', rows, 'needErr'); }
+    var tb = h('tbody');
+    rows.concat(ro() ? [] : [{ id: '', task: '', days: [true, true, true, true, true, true, true], s: A.ctx.store.open, e: A.ctx.store.close, n: 1, isNew: true }]).forEach(function (r, i) {
+      var tsel = h('select', { 'aria-label': '作業', disabled: ro(), onchange: function () { if (r.isNew) { r.id = 'r' + hex(6); delete r.isNew; r.task = this.value; rows.push(r); save(); redraw(wrap, renderNeed); return; } r.task = this.value; save(); } });
+      if (r.isNew) tsel.appendChild(h('option', { value: '', text: '（作業を選んで行を足す）' }));
+      ts.forEach(function (t) { tsel.appendChild(h('option', { value: t.id, text: t.name + (t.off ? '（休み）' : ''), selected: t.id === r.task })); });
+      var cks = h('div', { class: 'cks' });
+      C.DAYS.forEach(function (dn, d) { cks.appendChild(h('label', null, dn, h('input', { type: 'checkbox', checked: !!r.days[d], disabled: ro() || r.isNew, 'aria-label': dn + '曜', onchange: function () { r.days[d] = this.checked; save(); } }))); });
+      var tm = function (k) { return txt(hm(r[k]), function (v, el) { var x = C.parseHm(v); if (x === null) { el.classList.add('bad'); $('needErr').textContent = '⚠ 時刻は 10:00 の形（15分きざみ）'; return; } el.classList.remove('bad'); r[k] = x; save(); }, { cls: 'tm', label: k === 's' ? '始め' : '終わり', disabled: r.isNew, max: 8 }); };
+      tb.appendChild(h('tr', { class: r.isNew ? 'new' : null }, h('td', { class: 'stick' }, tsel), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
+        h('td', null, numIn(r.n, function (v, el) { if (!(v >= 0 && v <= 20 && Math.round(v) === v)) { el.classList.add('bad'); $('needErr').textContent = '⚠ 人数は 0〜20'; return; } r.n = v; save(); }, { label: '人数', disabled: r.isNew })),
+        h('td', null, r.isNew || ro() ? '' : h('button', { type: 'button', class: 'btn sm warn', text: '行を消す', onclick: function () { rows.splice(i, 1); save(); redraw(wrap, renderNeed); } }))));
+    });
+    wrap.appendChild(h('table', { class: 'mt' }, headRow(['作業', '曜日', '始め', '終わり', '人数', '']), tb));
+  }
+  // ---- 3 人と作業
+  var KIND_LB = { reg: 'レジ', att: '見守り', other: 'ほか' };
+  function renderStaff() {
+    var tw = $('taskWrap'); clear(tw);
+    var tasks = C.clone(master('tasks').data);
+    function saveT() { editMaster('tasks', tasks, 'taskErr'); renderChips(); }
+    var tb = h('tbody');
+    tasks.concat(ro() ? [] : [{ id: '', name: '', color: C.COLORS[tasks.length % C.COLORS.length], kind: 'other', off: false, isNew: true }]).forEach(function (t) {
+      var sw = h('div', { class: 'swatches', role: 'group', 'aria-label': '色' });
+      C.COLORS.forEach(function (c) { sw.appendChild(h('button', { type: 'button', style: { background: c }, 'aria-label': '色 ' + c, 'aria-pressed': String(t.color === c), disabled: ro() || t.isNew, onclick: function () { t.color = c; saveT(); redraw(tw, renderStaff); } })); });
+      var ks = h('select', { 'aria-label': '種類', disabled: ro() || t.isNew, onchange: function () { t.kind = this.value; saveT(); } });
+      Object.keys(KIND_LB).forEach(function (k) { ks.appendChild(h('option', { value: k, text: KIND_LB[k], selected: t.kind === k })); });
+      tb.appendChild(h('tr', { class: t.isNew ? 'new' : (t.off ? 'offrow' : null) },
+        h('td', { class: 'stick' }, txt(t.name, function (v) { v = v.trim(); if (!v) return; t.name = v; if (t.isNew) { t.id = 't' + hex(5); delete t.isNew; tasks.push(t); saveT(); redraw(tw, renderStaff); return; } saveT(); }, { cls: 'nmi', label: '作業の名前', ph: t.isNew ? '新しい作業の名前' : '', max: 20 })),
+        h('td', null, sw), h('td', null, ks),
+        h('td', null, t.isNew ? '' : h('label', null, h('input', { type: 'checkbox', checked: !t.off, disabled: ro(), onchange: function () { t.off = !this.checked; saveT(); redraw(tw, renderStaff); } }), ' 使う'))));
+    });
+    tw.appendChild(h('table', { class: 'mt' }, headRow(['作業', '色', '種類', '使う']), tb));
+
+    var sw2 = $('staffWrap'); clear(sw2);
+    var staff = C.clone(master('staff').data), act = activeTasks(), masked = staff.some(function (p) { return p.masked; });
+    function saveS() { editMaster('staff', staff, 'staffErr'); }
+    var tb2 = h('tbody');
+    var reg = C.regTask(act);
+    staff.concat(masked || ro() ? [] : [{ id: '', name: '', cls: 'パート', jobs: reg ? [reg.id] : [], avail: [null, null, null, null, null, null, null], contract: null, weekMax: null, isNew: true }]).forEach(function (p) {
+      var dis = ro() || masked || p.isNew;
+      var cls = h('select', { 'aria-label': '区分', disabled: dis, onchange: function () { p.cls = this.value; saveS(); redraw(sw2, renderStaff); } });
+      C.CLS.forEach(function (c) { cls.appendChild(h('option', { value: c, text: c, selected: p.cls === c })); });
+      var def = C.contractOf({ cls: p.cls }, A.ctx.P);
+      function cset(k, v) {
+        var c = p.contract ? { day: p.contract.day, week: p.contract.week, days: p.contract.days } : { day: def.day, week: def.week, days: def.days };
+        c[k] = v === null ? def[k] : v;
+        p.contract = (c.day === def.day && c.week === def.week && c.days === def.days) ? null : c;
+        saveS(); redraw(sw2, renderStaff);
+      }
+      var c0 = p.contract || {};
+      var jobs = h('div', { class: 'cks' });
+      act.forEach(function (t) { jobs.appendChild(h('label', { title: t.name }, t.name.slice(0, 4), h('input', { type: 'checkbox', checked: (p.jobs || []).indexOf(t.id) >= 0, disabled: dis, 'aria-label': t.name + 'ができる', onchange: function () { var j = (p.jobs || []).filter(function (x) { return x !== t.id; }); if (this.checked) j.push(t.id); p.jobs = j; saveS(); } }))); });
+      var cells = [h('th', { class: 'stick', scope: 'row' }, txt(p.name, function (v) { v = v.trim(); if (!v) return; p.name = v; if (p.isNew) { p.id = 'p' + hex(6); delete p.isNew; staff.push(p); saveS(); redraw(sw2, renderStaff); return; } saveS(); }, { cls: 'nmi', label: '名前', ph: p.isNew ? '新しい人の名前' : '', disabled: ro() || masked })),
+        h('td', null, cls),
+        h('td', null, numIn(c0.day, function (v) { cset('day', v); }, { label: '1日の契約（時間）', ph: String(def.day), disabled: dis })),
+        h('td', null, numIn(c0.week, function (v) { cset('week', v); }, { label: '週の契約（時間）', ph: String(def.week), disabled: dis })),
+        h('td', null, numIn(c0.days, function (v) { cset('days', v); }, { label: '週の日数', ph: String(def.days), disabled: dis })),
+        h('td', null, numIn(p.weekMax, function (v) { p.weekMax = v; saveS(); }, { label: '週の上限（時間）', ph: 'なし', disabled: dis })),
+        h('td', null, jobs)];
+      for (var d = 0; d < 7; d++) (function (d) {
+        cells.push(h('td', null, masked ? '—' : txt(rangeTxt(p.avail[d]), function (v, el) { var r = C.parseRange(v); if (r === false) { el.classList.add('bad'); $('staffErr').textContent = '⚠ 入れる時間は「10:00-15:00」の形・入れない日は空ける'; return; } el.classList.remove('bad'); p.avail[d] = r; saveS(); }, { cls: 'tm', label: C.DAYS[d] + '曜の入れる時間', disabled: dis, max: 13, ph: '入れない' })));
+      })(d);
+      cells.push(h('td', null, p.isNew ? '' : h('label', null, h('input', { type: 'checkbox', checked: !!p.off, disabled: ro() || masked, onchange: function () { p.off = this.checked; saveS(); redraw(sw2, renderStaff); } }), ' やめた')));
+      tb2.appendChild(h('tr', { class: p.isNew ? 'new' : (p.off ? 'offrow' : null), 'data-pid': p.id || null }, cells));
+    });
+    sw2.appendChild(h('table', { class: 'mt' }, headRow(['名前', '区分', '1日(h)', '週(h)', '日数', '週の上限', 'できる作業'].concat(C.DAYS, [''])), tb2));
+  }
+  // ---- 4 店と決まり
+  function renderStoreForm() {
+    var box = $('storeForm'); clear(box);
+    var st = C.clone(master('store').data), pr = C.clone(master('params').data);
+    function saveSt() { editMaster('store', st, 'storeErr'); }
+    function saveP() { editMaster('params', pr, 'storeErr'); }
+    var tmIn = function (k) { return txt(hm(st[k]), function (v, el) { var x = C.parseHm(v); if (x === null) { el.classList.add('bad'); $('storeErr').textContent = '⚠ 時刻は 10:00 の形（15分きざみ）'; return; } el.classList.remove('bad'); st[k] = x; saveSt(); }, { cls: 'tm', label: k === 'open' ? '開店' : '閉店', max: 8 }); };
+    var form = h('div', { class: 'form' });
+    form.appendChild(h('div', { class: 'card', id: 'card-store' }, h('h3', { text: '営業時間・台' }),
+      h('div', { class: 'r' }, h('span', { text: '営業時間' }), tmIn('open'), '〜', tmIn('close')),
+      h('div', { class: 'r' }, h('span', { text: '登録の台' }), numIn(st.reg, function (v) { st.reg = v; saveSt(); }, { label: '登録の台' })),
+      h('div', { class: 'r' }, h('span', { text: 'フルセルフの台' }), numIn(st.fsUnits, function (v) { st.fsUnits = v; saveSt(); }, { label: 'フルセルフの台' }))));
+    form.appendChild(h('div', { class: 'card', id: 'card-params' }, h('h3', { text: '待ち・休憩・上限' }),
+      h('div', { class: 'r' }, h('span', { text: '待ちの目安' }), numIn(Math.round(pr.target.share * 100), function (v) { pr.target.share = v / 100; saveP(); }, { label: '待たずに済む客の割合（%）' }), '% の客が', numIn(pr.target.sec, function (v) { pr.target.sec = v; saveP(); }, { label: '待つ秒' }), '秒以内'),
+      h('div', { class: 'r' }, h('span', { text: '1日の上限' }), numIn(pr.dayMax, function (v) { pr.dayMax = v; saveP(); }, { label: '1日の上限（時間）' }), '時間'),
+      h('div', { class: 'r' }, h('span', { text: '1回の最短' }), numIn(pr.minLen, function (v) { pr.minLen = v; saveP(); }, { label: '1回の最短（時間）' }), '時間'),
+      pr.brk.map(function (b, i) { return h('div', { class: 'r' }, h('span', { text: '休憩の決まり ' + (i + 1) }), '拘束が', numIn(b.over, function (v) { b.over = v; saveP(); }, { label: '拘束の時間' }), '時間を超えたら', numIn(b.min, function (v) { b.min = v; saveP(); }, { label: '休憩の分' }), '分'); })));
+    form.appendChild(h('div', { class: 'card', id: 'card-contract' }, h('h3', { text: '区分ごとの契約の既定' }), h('p', { class: 'note', text: '人ごとに空けた所は、ここを使う。置くときと提案は、この長さで置く。' }),
+      C.CLS.map(function (c) { var x = pr.contract[c]; return h('div', { class: 'r' }, h('span', { text: c }), '1日', numIn(x.day, function (v) { x.day = v; saveP(); }, { label: c + ' 1日（時間）' }), '時間・週', numIn(x.week, function (v) { x.week = v; saveP(); }, { label: c + ' 週（時間）' }), '時間・', numIn(x.days, function (v) { x.days = v; saveP(); }, { label: c + ' 日数' }), '日'); })));
+    if (can('money')) {
+      var wg = master('wages').data ? C.clone(master('wages').data) : { '社員': 0, 'パート': 0, 'アルバイト': 0 };
+      form.appendChild(h('div', { class: 'card', id: 'card-wages' }, h('h3', { text: '時給（区分の平均）' }), h('p', { class: 'note', text: can('wages') ? '人件費の目安に使う。レジチーフには見せない。' : '見るだけ（直すのは店長と管理者）。' }),
+        C.CLS.map(function (c) { return h('div', { class: 'r' }, h('span', { text: c }), numIn(wg[c], function (v) { wg[c] = v; editMaster('wages', wg, 'storeErr'); }, { label: c + 'の時給', disabled: !can('wages') }), '円'); })));
+    }
+    box.appendChild(form);
+  }
+  // ---- 5 記録
+  async function renderLog() {
+    var wrap = $('logWrap'); clear(wrap);
+    wrap.appendChild(h('p', { class: 'loading' }, h('span', { class: 'spin' }), '読み込み中…'));
+    try {
+      var r = await callGAS('getLog', { store: A.code });
+      clear(wrap);
+      var tb = h('tbody');
+      r.rows.forEach(function (x) { tb.appendChild(h('tr', null, h('td', { class: 'stick', text: x.at }), h('td', { text: x.who }), h('td', { text: x.op }), h('td', { text: x.target }), h('td', { text: x.summary }))); });
+      if (!r.rows.length) tb.appendChild(h('tr', null, h('td', { class: 'stick', text: 'まだありません' }), h('td'), h('td'), h('td'), h('td')));
+      wrap.appendChild(h('table', { class: 'mt' }, headRow(['時刻', 'だれ', '何', '対象', '中身']), tb));
+    } catch (e) { clear(wrap); wrap.appendChild(h('p', { class: 'err', text: e.message })); }
+  }
+
+  // ================================================================ 探す（人・作業・画面。書き方のゆれは共通の部品で吸収）
+  var IDX = [];
+  function keyOf(t) { return SN ? SN.key(t) : String(t).toLowerCase(); }
+  function buildIndex() {
+    IDX = [];
+    SCREENS.forEach(function (s) { if (s.id === 'log' && !seesLog()) return; IDX.push({ kind: '画面', label: s.name, go: { screen: s.id } }); s.parts.forEach(function (p) { if (p[0] === 'card-wages' && !can('money')) return; IDX.push({ kind: '段', label: p[1] + '（' + s.name + '）', go: { screen: s.id, part: p[0] } }); }); });
+    if (A.ctx) {
+      A.ctx.staff.forEach(function (p) { IDX.push({ kind: '人', label: p.name + '（' + p.cls + '）', go: { person: p.id } }); });
+      A.ctx.tasks.forEach(function (t) { IDX.push({ kind: '作業', label: t.name, go: { screen: 'staff', part: 'sec-tasks' } }); });
+    }
+    IDX.forEach(function (it) { it.key = keyOf(it.label); });
+  }
+  var sq = { list: [], on: -1, t: 0 };
+  var qEl = $('q'), sres = $('sres');
+  function searchNow() {
+    var q = qEl.value.trim(); if (!q) { closeRes(); return; }
+    var res = [];
+    if (SN) { var terms = SN.terms(q); IDX.forEach(function (it) { if (res.length < 14 && SN.hit(it.key, terms)) res.push(it); }); }
+    else { var k = q.toLowerCase(); IDX.forEach(function (it) { if (res.length < 14 && it.key.indexOf(k) >= 0) res.push(it); }); }
+    sq.list = res; sq.on = res.length ? 0 : -1; clear(sres);
+    if (!res.length) sres.appendChild(h('div', { class: 'none', text: '当たる物がありません' }));
+    res.forEach(function (it, i) { sres.appendChild(h('button', { type: 'button', role: 'option', class: i === sq.on ? 'on' : '', onmousedown: function (e) { e.preventDefault(); }, onclick: function () { choose(it); } }, h('span', { class: 'k', text: it.kind }), it.label)); });
+    sres.hidden = false; qEl.setAttribute('aria-expanded', 'true');
+  }
+  function closeRes() { sres.hidden = true; clear(sres); qEl.setAttribute('aria-expanded', 'false'); sq.list = []; sq.on = -1; }
+  function choose(it) {
+    closeRes(); qEl.value = '';
+    var g = it.go;
+    if (g.person) {
+      if (A.screen !== 'shift') showScreen('shift'); else pushHist();
+      var tr = A.rowEls[g.person];
+      if (tr) { tr.scrollIntoView({ block: 'center', behavior: 'instant' }); var th = tr.cells[0]; th.classList.remove('hit'); void th.offsetWidth; th.classList.add('hit'); var gp = tr.querySelector('.grip'); if (gp) gp.focus({ preventScroll: true }); }
+      else toast('この人は、いまの店の表にいません（やめた人は帯があるときだけ出ます）');
+      return;
+    }
+    if (g.screen !== A.screen) showScreen(g.screen);
+    if (g.part) goPart(g.part);
+  }
+  qEl.addEventListener('input', function () { clearTimeout(sq.t); sq.t = setTimeout(searchNow, 120); });
+  qEl.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!sq.list.length) return; sq.on = (sq.on + (e.key === 'ArrowDown' ? 1 : -1) + sq.list.length) % sq.list.length; Array.prototype.forEach.call(sres.querySelectorAll('button'), function (b, i) { b.className = i === sq.on ? 'on' : ''; }); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (sq.on >= 0) choose(sq.list[sq.on]); }
+    else if (e.key === 'Escape') closeRes();
+  });
+  qEl.addEventListener('blur', function () { setTimeout(closeRes, 150); });
+
+  // ================================================================ 利用ガイド（本文は窓口から・決まったタグと属性だけ残す・見たい所へ飛ぶ）
+  var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'] };
+  var ALLOW = { SECTION: ['id', 'data-role'], H3: ['id'], H4: [], P: ['class'], UL: [], OL: [], LI: [], B: [], STRONG: [], EM: [], SPAN: ['class'], DIV: ['class'], FIGURE: ['class'], FIGCAPTION: [], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], KBD: [], SMALL: [], BR: [], BUTTON: ['type', 'class', 'data-go'] };
+  function sanitizeGuide(html) {
+    var doc = new DOMParser().parseFromString('<div>' + String(html || '') + '</div>', 'text/html');
+    function clean(node, out) {
+      Array.prototype.forEach.call(node.childNodes, function (n) {
+        if (n.nodeType === 3) { out.appendChild(document.createTextNode(n.nodeValue)); return; }
+        if (n.nodeType !== 1) return;
+        var allow = ALLOW[n.tagName]; if (!allow) { if (n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') clean(n, out); return; }
+        var e = document.createElement(n.tagName.toLowerCase());
+        allow.forEach(function (a) { if (!n.hasAttribute(a)) return; var v = n.getAttribute(a); if (a === 'data-go' && !Object.prototype.hasOwnProperty.call(GOES, v)) return; if (a === 'type' && v !== 'button') return; if (a !== 'data-go' && a !== 'type' && !/^[A-Za-z0-9 _-]{1,60}$/.test(v)) return; e.setAttribute(a, v); });
+        clean(n, e); out.appendChild(e);
+      });
+    }
+    var frag = document.createDocumentFragment(); clean(doc.body.firstChild, frag); return frag;
+  }
+  var guideLoaded = false, guideAt = '';
+  async function openGuide(at) {
+    var gd = $('gd'); if (!gd.open) gd.showModal();
+    $('toGuide').hidden = true;
+    if (!guideLoaded) {
+      var b0 = $('gbody2'); clear(b0); b0.appendChild(h('p', { class: 'loading' }, h('span', { class: 'spin' }), '読み込み中…'));
+      try {
+        var r = await callGAS('getGuide', {});
+        clear(b0); b0.appendChild(sanitizeGuide(r.html));
+        b0.appendChild(h('p', { class: 'ai2', text: '生成物の作成にAIを利用しています。' }));
+        guideLoaded = true; buildToc();
+      } catch (e) { clear(b0); b0.appendChild(h('p', { class: 'err', text: e.message })); return; }
+    }
+    if (at) { var el = document.getElementById(at); if (el) { $('gbody2').scrollTop = el.offsetTop - 8; spy(at); } }
+  }
+  function buildToc() {
+    var toc = $('gtoc'); clear(toc);
+    var secs = $('gbody2').querySelectorAll('section[id]');
+    Array.prototype.forEach.call(secs, function (s, i) { var h3 = s.querySelector('h3'); toc.appendChild(h('a', { href: '#' + s.id, 'data-g': s.id, text: (i + 1) + '　' + (h3 ? h3.textContent : s.id), onclick: function (e) { e.preventDefault(); $('gbody2').scrollTop = s.offsetTop - 8; spy(s.id); } })); });
+    spy(secs.length ? secs[0].id : '');
+  }
+  function spy(force) {
+    var body = $('gbody2'), cur = force || '';
+    if (!force) { var secs = body.querySelectorAll('section[id]'); Array.prototype.forEach.call(secs, function (s) { if (s.offsetTop - body.scrollTop <= 40) cur = s.id; }); if (body.scrollTop + body.clientHeight >= body.scrollHeight - 4 && secs.length) cur = secs[secs.length - 1].id; if (!cur && secs.length) cur = secs[0].id; }
+    guideAt = cur;
+    Array.prototype.forEach.call($('gtoc').querySelectorAll('a'), function (a) { var on = a.getAttribute('data-g') === cur; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+  }
+  $('gbody2').addEventListener('scroll', function () { spy(); });
+  $('gbody2').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-go]'); if (!b) return;
+    var g = GOES[b.getAttribute('data-go')]; if (!g) return;
+    var sec = b.closest('section'); if (sec) guideAt = sec.id;
+    $('gd').close();
+    A.fromGuide = guideAt;
+    if (A.screen !== g[0]) showScreen(g[0]); else pushHist();
+    var el = $(g[1]); if (el) { el.scrollIntoView({ block: 'center', behavior: 'instant' }); flash(el); }
+    $('toGuide').hidden = false;
+  });
+  $('guideBtn').addEventListener('click', function () { openGuide(); });
+  $('gdClose').addEventListener('click', function () { $('gd').close(); });
+  $('toGuide').addEventListener('click', function () { openGuide(A.fromGuide); });
+
+  // ================================================================ 新しい版の知らせ（ver.js を毎回ちがうアドレスで読んで比べる・使っている途中は知らせだけ）
+  function verCheck() {
+    var s = document.createElement('script');
+    s.src = 'ver.js?t=' + Date.now();
+    s.onload = s.onerror = function () { s.remove(); };
+    window.__shiftVer = function (v) { v = String(v || ''); if (v && v !== APP_BUILD) toast('新しい版があります（' + v + '）', { label: '読み直す', fn: function () { flushAll().then(function () { location.reload(); }); } }); };
+    document.head.appendChild(s);
+  }
+  if (!CFG.dev) document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') verCheck(); });
+
+  // ================================================================ 始め
+  window.addEventListener('resize', function () { if (A.screen === 'shift' && A.S) { clearTimeout(A.rz); A.rz = setTimeout(renderShift, 120); } });
+  if (!C || !L) { showLogin('画面の部品を読めませんでした。読み込み直してください。'); return; }
+  if (CFG.dev) window.__shiftDev = { A: A, render: renderShift, flush: flushAll };
+  showVer();
+  resume();
+})();
