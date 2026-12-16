@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>業務シフト</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=0.1.1">
+<link rel="stylesheet" href="styles.css?v=0.1.2">
 </head>
 <body>
 <header class="top" id="top">
@@ -51,6 +51,7 @@
       <div id="accounts"></div>
       <p class="err" id="loginErr" role="alert"></p>
     </section>
+    <div class="demobar" id="demoBar" hidden role="note"><b>見本の店（架空）</b><span>会社の人みんなが見て、直せる店です。本物の名前・数は入れないでください。</span><button type="button" class="btn sm" id="demoReset" hidden>見本を元に戻す</button></div>
     <p class="loading" id="loading" hidden><span class="spin" aria-hidden="true"></span><span id="loadingText">読み込み中…</span></p>
 
     <!-- 1 シフトを作る -->
@@ -109,8 +110,9 @@
       <div class="tw" id="taskWrap"></div>
       <p class="err" id="taskErr" role="alert"></p>
       <h3 id="sec-people">人</h3>
-      <p class="lead">契約（1日・週・日数）は、空けると区分の決まり（店と決まり）を使う。入れる時間は「10:00-15:00」・入れない日は空ける。</p>
+      <p class="lead">曜日の欄を押すと、入れる時間を一覧から選べる（平日・全部の日へも一度に）。区分を選ぶと契約は区分の決まりの数（灰色）。「写す」で似た人を足す・Excel の行は新しい人の名前の欄へ貼る。</p>
       <div class="tw" id="staffWrap"></div>
+      <p class="note" id="staffNote" role="status" hidden></p>
       <p class="err" id="staffErr" role="alert"></p>
     </section>
 

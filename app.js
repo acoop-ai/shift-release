@@ -1,4 +1,4 @@
-// 業務シフト 段1 の画面（shift-web-0.1.1）: レジチーフが、店×週・15分きざみのシフトを作って直す。
+// 業務シフト 段1 の画面（shift-web-0.1.2）: レジチーフが、店×週・15分きざみのシフトを作って直す。
 //   1 シフトを作る: 上に時間の軸と、作業ごとの「必要／入る／差」（足りない＝赤の −・余る＝青の ＋）。左に人（契約・日と週の合計・入れる時間）。
 //     人の「置く」をつかんでタイムラインへ離す＝その人の契約の長さの帯（休憩は決まりで入る）。帯はドラッグで動かす（時刻・人の行・上の曜日の札へ＝その日へ）。
 //     時間を変えるのは「時間を変える」を選んだときだけ（端をつかむ・直す欄で時刻を選ぶ）。変えたら、帯と人の行に契約との差（短い＝灰の −・残業＝赤の ＋）。
@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.1.1'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.1.2'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
   var SESSION_KEY = 'gyomu-shift-session-v1', PREF_KEY = 'gyomu-shift-pref-v1';
@@ -53,12 +53,13 @@
   function loadPref() { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch (_) { return {}; } }
   function savePref() { try { localStorage.setItem(PREF_KEY, JSON.stringify({ store: A.code, view: A.view, screen: A.screen })); } catch (_) { /* 覚えられない端末では、開いている間だけ */ } }
   /** 表を描き直しても、押していた所（何番目の入力か）へ戻す（Tab で進んだ先も） */
-  function redraw(wrap, fn) {
+  function redraw(wrap, fn, after) {
     setTimeout(function () {
       var list = function () { return Array.prototype.slice.call(wrap.querySelectorAll('input,select,button')); };
       var k = list().indexOf(document.activeElement);
       fn();
       if (k >= 0) { var el = list()[k]; if (el) el.focus({ preventScroll: true }); }
+      if (after) after();
     }, 0);
   }
 
@@ -172,6 +173,7 @@
   // ================================================================ 店・週を読む
   function setStore(st) {
     A.S = st; A.code = st.store.code; $('store').value = A.code;
+    $('demoBar').hidden = !st.store.demo; $('demoReset').hidden = !(st.store.demo && A.boot && A.boot.me.admin);
     rebuildCtx();
     A.weeks = {}; A.undo = []; A.redo = []; A.sel = null; A.place = null; A.brush = null; A.conflict = {}; A.dirty = {};
     if (st.week) { A.week = st.week.week; A.weeks[A.week] = st.week; A.W = st.week; }
@@ -216,6 +218,15 @@
     finally { loading(false); }
   });
   async function goWeek(k) { await flush(); pushHist(); A.week = C.addDays(A.week, 7 * k); A.undo = []; A.redo = []; A.sel = null; A.conflict = {}; loadWeek(A.week); prefetch(); }
+  // 見本の店（架空）を元に戻す（管理者だけ・窓口も確かめる）。直した人・決まり・シフトは消える
+  $('demoReset').addEventListener('click', async function () {
+    if (!A.S || !A.S.store.demo || !window.confirm('見本の店を、最初の中身に戻します。\nだれかが直した人・作業・決まり・シフトは消えます。戻しますか？')) return;
+    await flushAll();
+    loading(true, '見本を元に戻しています…');
+    try { await callGAS('resetDemo', { opId: rid('r') }); setStore(await callGAS('getStore', { store: A.code, week: A.week })); showScreen(A.screen, { noPush: true }); toast('見本の店を元に戻しました'); }
+    catch (e) { toast(e.message); }
+    finally { loading(false); }
+  });
   $('wPrev').addEventListener('click', function () { goWeek(-1); });
   $('wNext').addEventListener('click', function () { goWeek(1); });
 
@@ -981,39 +992,233 @@
     });
     tw.appendChild(h('table', { class: 'mt' }, headRow(['作業', '色', '種類', '使う']), tb));
 
-    var sw2 = $('staffWrap'); clear(sw2);
+    var sw2 = $('staffWrap'); clear(sw2); pickClose();
     var staff = C.clone(master('staff').data), act = activeTasks(), masked = staff.some(function (p) { return p.masked; });
     function saveS() { editMaster('staff', staff, 'staffErr'); }
     var tb2 = h('tbody');
-    var reg = C.regTask(act);
-    staff.concat(masked || ro() ? [] : [{ id: '', name: '', cls: 'パート', jobs: reg ? [reg.id] : [], avail: [null, null, null, null, null, null, null], contract: null, weekMax: null, isNew: true }]).forEach(function (p) {
+    var reg = C.regTask(act), common = commonRanges(staff), cls0 = commonCls(staff);
+    var draft = null, newTr = null;
+    /** 新しい人の行の中身（写した人がいればその人の写し・いなければ店でいちばん多い区分） */
+    function blankOf() {
+      draft = A.staffDraft && A.staffDraft.code === A.code ? A.staffDraft : null;
+      var b = draft ? C.clone(draft.p) : { cls: cls0, jobs: reg ? [reg.id] : [], avail: [null, null, null, null, null, null, null], contract: null, weekMax: null };
+      b.id = ''; b.name = ''; b.isNew = true; delete b.off; return b;
+    }
+    /** 新しい人の行だけを作り直す（写す・やめる。表の全部は描き直さない） */
+    function swapNew() {
+      var tr = rowOf(blankOf()); tb2.replaceChild(tr, newTr); newTr = tr;
+      var f = tr.querySelector('.nmi'); if (f) { f.focus({ preventScroll: true }); f.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+    }
+    function rowOf(p) {
       var dis = ro() || masked || p.isNew;
-      var cls = h('select', { 'aria-label': '区分', disabled: dis, onchange: function () { p.cls = this.value; saveS(); redraw(sw2, renderStaff); } });
+      var cls = h('select', { 'aria-label': '区分', disabled: dis, onchange: function () { p.cls = this.value; p.contract = null; saveS(); redraw(sw2, renderStaff); } });
       C.CLS.forEach(function (c) { cls.appendChild(h('option', { value: c, text: c, selected: p.cls === c })); });
-      var def = C.contractOf({ cls: p.cls }, A.ctx.P);
+      var def = C.contractOf({ cls: p.cls }, A.ctx.P), nums = {};
+      function cnow() { return p.contract ? { day: p.contract.day, week: p.contract.week, days: p.contract.days } : { day: def.day, week: def.week, days: def.days }; }
       function cset(k, v) {
-        var c = p.contract ? { day: p.contract.day, week: p.contract.week, days: p.contract.days } : { day: def.day, week: def.week, days: def.days };
+        var c = cnow();
         c[k] = v === null ? def[k] : v;
         p.contract = (c.day === def.day && c.week === def.week && c.days === def.days) ? null : c;
-        saveS(); redraw(sw2, renderStaff);
+        saveS(); showNums();
       }
-      var c0 = p.contract || {};
-      var jobs = h('div', { class: 'cks' });
-      act.forEach(function (t) { jobs.appendChild(h('label', { title: t.name }, t.name.slice(0, 4), h('input', { type: 'checkbox', checked: (p.jobs || []).indexOf(t.id) >= 0, disabled: dis, 'aria-label': t.name + 'ができる', onchange: function () { var j = (p.jobs || []).filter(function (x) { return x !== t.id; }); if (this.checked) j.push(t.id); p.jobs = j; saveS(); } }))); });
-      var cells = [h('th', { class: 'stick', scope: 'row' }, txt(p.name, function (v) { v = v.trim(); if (!v) return; p.name = v; if (p.isNew) { p.id = 'p' + hex(6); delete p.isNew; staff.push(p); saveS(); redraw(sw2, renderStaff); return; } saveS(); }, { cls: 'nmi', label: '名前', ph: p.isNew ? '新しい人の名前' : '', disabled: ro() || masked })),
-        h('td', null, cls),
-        h('td', null, numIn(c0.day, function (v) { cset('day', v); }, { label: '1日の契約（時間）', ph: String(def.day), disabled: dis })),
-        h('td', null, numIn(c0.week, function (v) { cset('week', v); }, { label: '週の契約（時間）', ph: String(def.week), disabled: dis })),
-        h('td', null, numIn(c0.days, function (v) { cset('days', v); }, { label: '週の日数', ph: String(def.days), disabled: dis })),
-        h('td', null, numIn(p.weekMax, function (v) { p.weekMax = v; saveS(); }, { label: '週の上限（時間）', ph: 'なし', disabled: dis })),
-        h('td', null, jobs)];
+      function showNums() { var c = cnow(); ['day', 'week', 'days'].forEach(function (k) { var el = nums[k]; if (!el) return; el.value = String(c[k]); el.defaultValue = el.value; el.classList.toggle('dflt', !p.contract); el.classList.remove('bad'); el.title = p.contract ? '' : '区分の決まり（' + p.cls + '）'; }); if (nums.wm) { nums.wm.value = p.weekMax === null || p.weekMax === undefined ? '' : String(p.weekMax); nums.wm.defaultValue = nums.wm.value; } }
+      var NUMS = {
+        day: { label: '1日の契約（時間）', step: 0.5, lo: 0.5, hi: 12, list: [3, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8] },
+        week: { label: '週の契約（時間）', step: 1, lo: 0, hi: 60, list: [8, 12, 16, 20, 24, 28, 30, 32, 36, 40] },
+        days: { label: '週の日数', step: 1, lo: 0, hi: 7, list: [1, 2, 3, 4, 5, 6] }
+      };
+      function numCell(k) {
+        var o = NUMS[k], el = numIn(null, function (v) { if (v !== null && !(v >= o.lo && v <= o.hi && (k === 'days' ? Math.round(v) === v : Math.round(v * 4) === v * 4))) { el.classList.add('bad'); $('staffErr').textContent = '⚠ ' + o.label + 'は ' + o.lo + '〜' + o.hi + (k === 'days' ? '' : '（15分きざみ）'); return; } cset(k, v); }, { label: o.label, disabled: dis });
+        nums[k] = el; pickable(el, function () { return numItems(cnow()[k], def[k], o.list, '区分の決まり（' + p.cls + '）'); }, function (it) { cset(k, it.v); }, function (s) { var v = Math.min(o.hi, Math.max(o.lo, Math.round((cnow()[k] + s * o.step) * 4) / 4)); cset(k, v); });
+        return el;
+      }
+      var wm = numIn(p.weekMax, function (v) { if (v !== null && !(v >= 0 && v <= 60 && Math.round(v * 4) === v * 4)) { wm.classList.add('bad'); $('staffErr').textContent = '⚠ 週の上限は 0〜60 時間（15分きざみ）・無ければ空ける'; return; } p.weekMax = v; saveS(); showNums(); }, { label: '週の上限（時間）', ph: 'なし', disabled: dis });
+      nums.wm = wm;
+      pickable(wm, function () { return numItems(p.weekMax, null, [20, 24, 28, 30, 32, 36, 40], 'なし'); }, function (it) { p.weekMax = it.v; saveS(); showNums(); }, function (s) { var b = p.weekMax === null || p.weekMax === undefined ? cnow().week : p.weekMax; p.weekMax = Math.min(60, Math.max(0, b + s)); saveS(); showNums(); });
+      var jobs = h('div', { class: 'cks' }), jobEls = [];
+      var all = h('input', { type: 'checkbox', checked: act.length > 0 && act.every(function (t) { return (p.jobs || []).indexOf(t.id) >= 0; }), disabled: dis, 'aria-label': '全部の作業ができる', onchange: function () { var on = this.checked; p.jobs = on ? act.map(function (t) { return t.id; }).concat((p.jobs || []).filter(function (x) { return !act.some(function (t) { return t.id === x; }); })) : (p.jobs || []).filter(function (x) { return !act.some(function (t) { return t.id === x; }); }); jobEls.forEach(function (c) { c.checked = on; }); saveS(); } });
+      jobs.appendChild(h('label', { class: 'all', title: '全部の作業' }, '全部', all));
+      act.forEach(function (t) { var c = h('input', { type: 'checkbox', checked: (p.jobs || []).indexOf(t.id) >= 0, disabled: dis, 'aria-label': t.name + 'ができる', onchange: function () { var j = (p.jobs || []).filter(function (x) { return x !== t.id; }); if (this.checked) j.push(t.id); p.jobs = j; all.checked = act.every(function (u) { return j.indexOf(u.id) >= 0; }); saveS(); } }); jobEls.push(c); jobs.appendChild(h('label', { title: t.name }, t.name.slice(0, 4), c)); });
+      var nm = txt(p.name, function (v) { v = v.trim(); if (!v) return; p.name = v; if (p.isNew) { p.id = 'p' + hex(6); delete p.isNew; staff.push(p); A.staffDraft = null; saveS(); nameNote('', '', staff); redraw(sw2, renderStaff); return; } saveS(); }, { cls: 'nmi', label: '名前', ph: p.isNew ? (draft ? '写した人の名前を打つ' : '新しい人の名前（Excel から貼れる）') : '', disabled: ro() || masked });
+      nm.addEventListener('input', function () { nameNote(this.value, p.id, staff); });
+      if (p.isNew) nm.addEventListener('paste', function (e) { var tx = (e.clipboardData || window.clipboardData).getData('text'); if (!/[\t\n]/.test(tx.replace(/\s+$/, ''))) return; e.preventDefault(); pasteStaff(tx, staff, cls0, reg, saveS, sw2); });
+      var cells = [h('th', { class: 'stick', scope: 'row' }, nm), h('td', null, cls), h('td', null, numCell('day')), h('td', null, numCell('week')), h('td', null, numCell('days')), h('td', null, wm), h('td', null, jobs)];
+      var dayEls = [];
       for (var d = 0; d < 7; d++) (function (d) {
-        cells.push(h('td', null, masked ? '—' : txt(rangeTxt(p.avail[d]), function (v, el) { var r = C.parseRange(v); if (r === false) { el.classList.add('bad'); $('staffErr').textContent = '⚠ 入れる時間は「10:00-15:00」の形・入れない日は空ける'; return; } el.classList.remove('bad'); p.avail[d] = r; saveS(); }, { cls: 'tm', label: C.DAYS[d] + '曜の入れる時間', disabled: dis, max: 13, ph: '入れない' })));
+        if (masked) { cells.push(h('td', null, '—')); return; }
+        var el = txt(rangeTxt(p.avail[d]), function (v, el) { var r = C.parseRange(v); if (r === false) { el.classList.add('bad'); $('staffErr').textContent = '⚠ 入れる時間は「10:00-15:00」の形・押すと一覧から選べる'; return; } el.classList.remove('bad'); $('staffErr').textContent = ''; p.avail[d] = r; el.value = rangeTxt(r); el.defaultValue = el.value; saveS(); }, { cls: 'tm', label: C.DAYS[d] + '曜の入れる時間', disabled: dis, max: 13, ph: '入れない' });
+        dayEls.push(el);
+        pickable(el, function () { return availSpec(p, d, common); }, function (it, sc) {
+          var t0 = performance.now(), ds = sc === 0 ? [d] : (sc === 1 ? [0, 1, 2, 3, 4] : [0, 1, 2, 3, 4, 5, 6]);
+          if (sc === 1 && ds.indexOf(d) < 0) ds.push(d);
+          ds.forEach(function (x) { p.avail[x] = it.v ? [it.v[0], it.v[1]] : null; dayEls[x].value = rangeTxt(p.avail[x]); dayEls[x].defaultValue = dayEls[x].value; dayEls[x].classList.remove('bad'); });
+          $('staffErr').textContent = ''; saveS();
+          mark('曜日を選ぶ', performance.now() - t0);
+        });
+        cells.push(h('td', null, el));
       })(d);
-      cells.push(h('td', null, p.isNew ? '' : h('label', null, h('input', { type: 'checkbox', checked: !!p.off, disabled: ro() || masked, onchange: function () { p.off = this.checked; saveS(); redraw(sw2, renderStaff); } }), ' やめた')));
-      tb2.appendChild(h('tr', { class: p.isNew ? 'new' : (p.off ? 'offrow' : null), 'data-pid': p.id || null }, cells));
-    });
+      cells.push(h('td', { class: 'rowact' }, p.isNew ? (draft ? h('button', { type: 'button', class: 'btn sm', text: '写すのをやめる', onclick: function () { A.staffDraft = null; swapNew(); } }) : '') : [
+        ro() || masked ? null : h('button', { type: 'button', class: 'btn sm', text: '写す', title: 'この人の区分・契約・できる作業・入れる時間を写して、新しい人を足す（名前だけ打つ）', 'aria-label': p.name + 'を写して新しい人を足す', onclick: function () { var t0 = performance.now(); A.staffDraft = { code: A.code, p: { cls: p.cls, jobs: C.clone(p.jobs || []), avail: C.clone(p.avail), contract: p.contract ? C.clone(p.contract) : null, weekMax: p.weekMax } }; swapNew(); mark('写す', performance.now() - t0); } }),
+        h('label', null, h('input', { type: 'checkbox', checked: !!p.off, disabled: ro() || masked, onchange: function () { p.off = this.checked; saveS(); redraw(sw2, renderStaff); } }), ' やめた')]));
+      var tr = h('tr', { class: p.isNew ? 'new' + (draft ? ' draft' : '') : (p.off ? 'offrow' : null), 'data-pid': p.id || null }, cells);
+      showNums();
+      return tr;
+    }
+    staff.forEach(function (p) { tb2.appendChild(rowOf(p)); });
+    if (!(masked || ro())) { newTr = rowOf(blankOf()); tb2.appendChild(newTr); }
     sw2.appendChild(h('table', { class: 'mt' }, headRow(['名前', '区分', '1日(h)', '週(h)', '日数', '週の上限', 'できる作業'].concat(C.DAYS, [''])), tb2));
+  }
+  /** よく使う時間帯（必要な人数の行と、人の入れる時間から。多い順に5つ・終日は別に出す） */
+  function commonRanges(staff) {
+    var st = A.ctx.store, cnt = {}, order = [];
+    function add(s, e) { if (!(e > s)) return; var k = s + '-' + e; if (k === st.open + '-' + st.close) return; if (!cnt[k]) { cnt[k] = 0; order.push(k); } cnt[k]++; }
+    (A.ctx.rules || []).forEach(function (r) { add(r.s, r.e); });
+    staff.forEach(function (p) { (p.avail || []).forEach(function (a) { if (a) add(a[0], a[1]); }); });
+    return order.sort(function (a, b) { return cnt[b] - cnt[a] || order.indexOf(a) - order.indexOf(b); }).slice(0, 5).map(function (k) { return k.split('-').map(Number); });
+  }
+  /** 店でいちばん多い区分（新しい人の行の始め。同じ数ならパート） */
+  function commonCls(staff) {
+    var cnt = {}; staff.forEach(function (p) { if (!p.off) cnt[p.cls] = (cnt[p.cls] || 0) + 1; });
+    return C.CLS.slice().sort(function (a, b) { return (cnt[b] || 0) - (cnt[a] || 0) || (a === 'パート' ? -1 : b === 'パート' ? 1 : 0); })[0];
+  }
+  function sameR(a, b) { return a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1]); }
+  /** 曜日の欄の一覧: 入れない・終日・よく使う時間・月と同じ・時刻を選ぶ。上で「この日だけ／平日に同じ／全部の日に同じ」を選ぶ */
+  function availSpec(p, d, common) {
+    var st = A.ctx.store, cur = p.avail[d], items = [], k0 = -1;
+    function push(it) { if (it.kind !== 'copy' && it.kind !== 'custom' && k0 < 0 && sameR(it.v, cur)) { it.now = true; k0 = items.length; } items.push(it); }
+    push({ label: '入れない', v: null });
+    push({ label: '終日（店の営業時間）', sub: rangeTxt([st.open, st.close]), v: [st.open, st.close] });
+    common.forEach(function (r, k) { push({ label: rangeTxt(r), v: r, group: k ? null : 'よく使う時間' }); });
+    if (cur && k0 < 0) push({ label: rangeTxt(cur), sub: '今の時間', v: cur, group: common.length ? null : 'よく使う時間' });
+    if (d > 0) push({ label: '月と同じ', sub: p.avail[0] ? rangeTxt(p.avail[0]) : '入れない', v: p.avail[0], kind: 'copy', group: '写す' });
+    var lo = Math.max(0, st.open - 4), hi = Math.min(96, st.close + 4), list = [];
+    for (var q = lo - lo % 2; q <= hi; q += 2) list.push(q);
+    push({ label: '時刻を選ぶ…', sub: '30分ごと', kind: 'custom', group: d > 0 ? null : '写す・選ぶ', custom: { s: cur ? cur[0] : st.open, e: cur ? cur[1] : st.close, list: list } });
+    return { title: C.DAYS[d] + '曜の入れる時間', scopes: ['この日だけ', '平日に同じ（月〜金）', '全部の日に同じ'], items: items, cur: k0 };
+  }
+  /** 数の欄の一覧（今の数に印・区分の決まりは先頭） */
+  function numItems(cur, def, list, defLabel) {
+    var items = [], k0 = -1;
+    items.push({ label: def === null ? defLabel : String(def), sub: def === null ? '' : defLabel, v: def === null ? null : def });
+    list.forEach(function (v) { if (v !== def) items.push({ label: String(v), v: v }); });
+    if (cur !== null && cur !== undefined && !items.some(function (it) { return it.v === cur; })) items.push({ label: String(cur), sub: '今の数', v: cur });
+    items.forEach(function (it, k) { if (k0 < 0 && (it.v === cur || (it.v === null && (cur === null || cur === undefined)))) { it.now = true; k0 = k; } });
+    return { items: items, cur: k0 };
+  }
+  /** 同じ名前・似た名前の人を知らせる（書き方のゆれは探す欄と同じ部品で吸収。止めはしない） */
+  function nameNote(v, selfId, staff) {
+    var el = $('staffNote'); v = String(v || '').trim();
+    if (!v) { el.textContent = ''; el.hidden = true; return; }
+    var k = keyOf(v), terms = SN && v.length >= 2 ? SN.terms(v) : null, same = [], like = [];
+    staff.forEach(function (q) { if (q.id === selfId || !q.name || q.masked) return; var kq = keyOf(q.name); if (kq === k) same.push(q.name); else if (terms && SN.hit(kq, terms)) like.push(q.name); });
+    el.textContent = same.length ? 'ⓘ 同じ名前の人がいます: ' + same.slice(0, 3).join('・') + '（別の人なら、そのままでよい）' : (like.length ? 'ⓘ 似た名前の人: ' + like.slice(0, 3).join('・') : '');
+    el.hidden = !el.textContent;
+  }
+  /** Excel から貼った行で人を足す（名前・区分・1日・週・日数・月〜日の入れる時間）。同じ名前（書き方のゆれも）は足さない＝2回貼っても2人にならない */
+  function pasteStaff(text, staff, cls0, reg, saveS, wrap) {
+    var t0 = performance.now(), keys = {}, added = [], skip = [], fixed = 0;
+    staff.forEach(function (q) { keys[keyOf(q.name)] = true; });
+    var lines = String(text).replace(/\r\n?/g, '\n').split('\n').filter(function (x) { return x.trim(); });
+    if (lines.length > 200) lines = lines.slice(0, 200);
+    lines.forEach(function (ln, i) {
+      var c = ln.split('\t').map(function (x) { return x.normalize('NFKC').trim(); });
+      if (i === 0 && /^(名前|氏名|なまえ)$/.test(c[0])) return;   // 見出しの行
+      var name = c[0].replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 30).trim(); if (!name) return;
+      var k = keyOf(name); if (keys[k]) { skip.push(name); return; } keys[k] = true;
+      var cls = /^(社員|正社員)$/.test(c[1] || '') ? '社員' : /^(パート|P)$/i.test(c[1] || '') ? 'パート' : /^(アルバイト|バイト|A)$/i.test(c[1] || '') ? 'アルバイト' : cls0;
+      if (c[1] && cls === cls0 && C.CLS.indexOf(c[1]) < 0) fixed++;
+      var base = C.contractOf({ cls: cls }, A.ctx.P);
+      function n(s, lo, hi, q) { s = String(s || '').replace(/(時間|h|H|日)$/, ''); if (s === '') return null; var x = Number(s); if (!isFinite(x)) { fixed++; return null; } x = Math.round(x * q) / q; if (x < lo || x > hi) { fixed++; return null; } return x; }
+      var day = n(c[2], 0.5, 12, 4), week = n(c[3], 0, 60, 4), days = n(c[4], 0, 7, 1);
+      var ct = { day: day === null ? base.day : day, week: week === null ? base.week : week, days: days === null ? base.days : days };
+      var av = [];
+      for (var d = 0; d < 7; d++) { var r = c.length > 5 + d ? C.parseRange(c[5 + d]) : null; if (r === false) { fixed++; r = null; } av.push(r); }
+      var p = { id: 'p' + hex(6), name: name, cls: cls, jobs: reg ? [reg.id] : [], avail: av, contract: (ct.day === base.day && ct.week === base.week && ct.days === base.days) ? null : ct, weekMax: null };
+      staff.push(p); added.push(name);
+    });
+    if (added.length) { A.staffDraft = null; saveS(); redraw(wrap, renderStaff); }
+    mark('Excel から貼る', performance.now() - t0);
+    toast((added.length ? added.length + ' 人を足しました' : '足す人はいませんでした') + (skip.length ? '・同じ名前の ' + skip.length + ' 人は足していません（' + skip.slice(0, 3).join('・') + (skip.length > 3 ? ' ほか' : '') + '）' : '') + (fixed ? '・読めない所 ' + fixed + ' か所は区分の決まりにしました' : ''));
+  }
+  // ---- 選ぶ一覧（曜日の入れる時間・数の欄で使う吹き出し1つ）
+  //   押す・↓・Enter で開く（数の欄は Alt+↓）／↑↓で動く／Enter で決める／Esc で閉じる／←→で「入れる日」を変える。打つこともできる（打ち始めると閉じる）
+  var PK = { box: null, list: null, scope: null, foot: null, input: null, spec: null, on: -1, sc: 0, choose: null };
+  function pickInit() {
+    if (PK.box) return;
+    PK.scope = h('div', { class: 'seg pk-scope', role: 'radiogroup', 'aria-label': '入れる日' });
+    PK.list = h('div', { class: 'pk-list', role: 'listbox', id: 'pkList', 'aria-label': '選ぶ一覧' });
+    PK.foot = h('div', { class: 'pk-foot' });
+    PK.box = h('div', { class: 'pick', id: 'pick' }, PK.scope, PK.list, PK.foot);
+    PK.box.hidden = true;
+    PK.box.addEventListener('mousedown', function (e) { if (!e.target.closest('select')) e.preventDefault(); });   // 押しても入力の欄から外れない（時刻の一覧は除く）
+    document.body.appendChild(PK.box);
+    document.addEventListener('mousedown', function (e) { if (PK.input && !PK.box.contains(e.target) && e.target !== PK.input) pickClose(); }, true);
+    window.addEventListener('scroll', function (e) { if (PK.input && !PK.box.contains(e.target)) pickPlace(); }, true);
+    window.addEventListener('resize', function () { if (PK.input) pickPlace(); });
+  }
+  function pickPlace() {
+    var r = PK.input.getBoundingClientRect(), bw = PK.box.offsetWidth, bh = PK.box.offsetHeight;
+    var y = r.bottom + 4; if (y + bh > window.innerHeight - 8 && r.top - bh - 4 > 8) y = r.top - bh - 4;
+    PK.box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - bw - 8)) + 'px'; PK.box.style.top = Math.max(8, y) + 'px';
+  }
+  /** 入力の欄に一覧を付ける。spec()＝{ scopes, items, cur }・choose(項目, 入れる日の番号)・step(±1)＝↑↓で上げ下げ（数の欄） */
+  function pickable(input, spec, choose, step) {
+    if (input.disabled) return input;
+    input.setAttribute('role', 'combobox'); input.setAttribute('aria-expanded', 'false'); input.setAttribute('aria-controls', 'pkList'); input.setAttribute('aria-autocomplete', 'none'); input.setAttribute('autocomplete', 'off');
+    input.classList.add('pk-in');
+    function open() { var t0 = performance.now(); pickOpen(input, spec(), choose); mark('一覧を開く', performance.now() - t0); }
+    input.addEventListener('click', function () { if (PK.input === input) pickClose(); else open(); });
+    input.addEventListener('input', function () { if (PK.input === input) pickClose(); });
+    input.addEventListener('keydown', function (e) {
+      if (PK.input !== input) {
+        if ((e.key === 'ArrowDown' && (e.altKey || !step)) || e.key === 'F4' || (e.key === 'Enter' && !step && input.value === input.defaultValue)) { e.preventDefault(); open(); return; }
+        if (step && !e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); step(e.key === 'ArrowUp' ? 1 : -1); }
+        return;
+      }
+      var n = PK.spec.items.length;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); PK.on = (PK.on + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; pickDraw(); }
+      else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); PK.on = e.key === 'Home' ? 0 : n - 1; pickDraw(); }
+      else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && PK.spec.scopes) { e.preventDefault(); var m = PK.spec.scopes.length; PK.sc = (PK.sc + (e.key === 'ArrowRight' ? 1 : -1) + m) % m; pickDraw(); }
+      else if (e.key === 'Enter') { e.preventDefault(); pickChoose(PK.on); }
+      else if (e.key === 'Escape') { e.preventDefault(); pickClose(); }
+      else if (e.key === 'Tab') pickClose();
+    });
+    return input;
+  }
+  function pickOpen(input, spec, choose) {
+    pickInit();
+    if (PK.input) pickClose();
+    PK.input = input; PK.spec = spec; PK.choose = choose; PK.sc = 0; PK.on = spec.cur >= 0 ? spec.cur : 0;
+    input.setAttribute('aria-expanded', 'true');
+    PK.box.hidden = false; pickDraw(); pickPlace();
+  }
+  function pickDraw() {
+    var sp = PK.spec;
+    clear(PK.scope); PK.scope.hidden = !sp.scopes;
+    (sp.scopes || []).forEach(function (s, k) { PK.scope.appendChild(h('button', { type: 'button', role: 'radio', tabindex: '-1', 'aria-checked': String(k === PK.sc), text: s, onclick: function () { PK.sc = k; pickDraw(); } })); });
+    clear(PK.list);
+    sp.items.forEach(function (it, k) {
+      if (it.group) PK.list.appendChild(h('div', { class: 'pk-g', role: 'presentation', text: it.group }));
+      PK.list.appendChild(h('div', { role: 'option', id: 'pk' + k, class: 'pk-o' + (k === PK.on ? ' on' : '') + (it.now ? ' now' : ''), 'aria-selected': String(k === PK.on), onclick: function () { pickChoose(k); } }, h('span', { class: 'v', text: (it.now ? '✓ ' : '') + it.label }), it.sub ? h('span', { class: 'k', text: it.sub }) : null));
+    });
+    PK.input.setAttribute('aria-activedescendant', 'pk' + PK.on);
+    clear(PK.foot); PK.foot.hidden = true;
+    var on = PK.list.querySelector('.on'); if (on) { var lt = on.offsetTop, lb = lt + on.offsetHeight; if (lt < PK.list.scrollTop) PK.list.scrollTop = lt; else if (lb > PK.list.scrollTop + PK.list.clientHeight) PK.list.scrollTop = lb - PK.list.clientHeight; }
+  }
+  function pickClose() { if (!PK.input) return; PK.input.setAttribute('aria-expanded', 'false'); PK.input.removeAttribute('aria-activedescendant'); PK.input = null; PK.spec = null; PK.choose = null; PK.box.hidden = true; }
+  function pickChoose(k) {
+    var it = PK.spec.items[k]; if (!it) return;
+    if (it.kind === 'custom') { pickCustom(it); return; }
+    var input = PK.input, fn = PK.choose, sc = PK.sc; pickClose(); fn(it, sc); input.focus();
+  }
+  function pickCustom(it) {
+    var c = it.custom, fn = PK.choose, input = PK.input; clear(PK.foot); PK.foot.hidden = false;
+    function sel(lb, v) { var s = h('select', { 'aria-label': lb }); var has = false; c.list.forEach(function (q) { if (q === v) has = true; }); (has ? c.list : c.list.concat([v]).sort(function (a, b) { return a - b; })).forEach(function (q) { s.appendChild(h('option', { value: String(q), text: hm(q), selected: q === v })); }); return s; }
+    var a = sel('始め', c.s), b = sel('終わり', c.e), msg = h('span', { class: 'err', role: 'alert' });
+    var ok = h('button', { type: 'button', class: 'btn sm pri', text: '決める', onclick: function () { var s = +a.value, e = +b.value; if (e <= s) { msg.textContent = '終わりは始めより後に'; return; } var sc = PK.sc; pickClose(); fn({ v: [s, e] }, sc); input.focus(); } });
+    PK.foot.appendChild(h('div', { class: 'r' }, a, ' 〜 ', b, ok)); PK.foot.appendChild(msg);
+    [a, b, ok].forEach(function (x) { x.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.preventDefault(); pickClose(); input.focus(); } else if (e.key === 'Enter' && x !== ok) { e.preventDefault(); ok.click(); } }); });
+    pickPlace(); a.focus();
   }
   // ---- 4 店と決まり
   function renderStoreForm() {
@@ -1103,7 +1308,9 @@
 
   // ================================================================ 利用ガイド（本文は窓口から・決まったタグと属性だけ残す・見たい所へ飛ぶ）
   var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'] };
-  var ALLOW = { SECTION: ['id', 'data-role'], H3: ['id'], H4: [], P: ['class'], UL: [], OL: [], LI: [], B: [], STRONG: [], EM: [], SPAN: ['class'], DIV: ['class'], FIGURE: ['class'], FIGCAPTION: [], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], KBD: [], SMALL: [], BR: [], BUTTON: ['type', 'class', 'data-go'] };
+  var ALLOW = { SECTION: ['id', 'data-role'], H3: ['id'], H4: [], P: ['class'], UL: [], OL: [], LI: [], B: [], STRONG: [], EM: [], SPAN: ['class'], DIV: ['class'], FIGURE: ['class'], FIGCAPTION: [], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], KBD: [], SMALL: [], BR: [], BUTTON: ['type', 'class', 'data-go'], IMG: ['src', 'alt', 'width', 'height'] };
+  // 属性ごとの決まり（無い属性は英数字と - _ 空白の 60 字まで）。画像は公開の写しの guide/ の webp だけ（外のアドレス・data: は出さない）
+  var ATTR_OK = { 'data-go': function (v) { return Object.prototype.hasOwnProperty.call(GOES, v); }, type: function (v) { return v === 'button'; }, src: function (v) { return /^guide\/[a-z0-9_-]{1,40}\.webp$/.test(v); }, alt: function (v) { return v.length <= 120 && !/[\u0000-\u001f<>]/.test(v); }, width: function (v) { return /^\d{1,4}$/.test(v); }, height: function (v) { return /^\d{1,4}$/.test(v); } };
   function sanitizeGuide(html) {
     var doc = new DOMParser().parseFromString('<div>' + String(html || '') + '</div>', 'text/html');
     function clean(node, out) {
@@ -1112,7 +1319,8 @@
         if (n.nodeType !== 1) return;
         var allow = ALLOW[n.tagName]; if (!allow) { if (n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') clean(n, out); return; }
         var e = document.createElement(n.tagName.toLowerCase());
-        allow.forEach(function (a) { if (!n.hasAttribute(a)) return; var v = n.getAttribute(a); if (a === 'data-go' && !Object.prototype.hasOwnProperty.call(GOES, v)) return; if (a === 'type' && v !== 'button') return; if (a !== 'data-go' && a !== 'type' && !/^[A-Za-z0-9 _-]{1,60}$/.test(v)) return; e.setAttribute(a, v); });
+        allow.forEach(function (a) { if (!n.hasAttribute(a)) return; var v = n.getAttribute(a); if (ATTR_OK[a] ? !ATTR_OK[a](v) : !/^[A-Za-z0-9 _-]{1,60}$/.test(v)) return; e.setAttribute(a, v); });
+        if (e.tagName === 'IMG') { if (!e.getAttribute('src')) return; e.setAttribute('loading', 'lazy'); e.setAttribute('decoding', 'async'); }
         clean(n, e); out.appendChild(e);
       });
     }
@@ -1173,7 +1381,7 @@
   // ================================================================ 始め
   window.addEventListener('resize', function () { if (A.screen === 'shift' && A.S) { clearTimeout(A.rz); A.rz = setTimeout(renderShift, 120); } });
   if (!C || !L) { showLogin('画面の部品を読めませんでした。読み込み直してください。'); return; }
-  if (CFG.dev) window.__shiftDev = { A: A, render: renderShift, flush: flushAll };
+  if (CFG.dev) window.__shiftDev = { A: A, render: renderShift, flush: flushAll, sanitizeGuide: sanitizeGuide };
   showVer();
   resume();
 })();

@@ -4,7 +4,7 @@
 //   人の契約: contract＝{ day: 1日の実働の時間, week: 週の時間, days: 週の日数 }（無ければ区分ごとの既定）。帯の長さ＝契約の実働＋決まりの休憩。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.1.0';
+  var VERSION = 'shift-core-0.1.1';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -498,6 +498,13 @@
       if (!data.contract || typeof data.contract !== 'object') return bad('契約の既定の形が違います');
       p.contract = {};
       for (i = 0; i < CLS.length; i++) { y = data.contract[CLS[i]]; if (!y || !okHours(y.day, 0.5, 12) || !okHours(y.week, 0, 60) || !isInt(y.days) || y.days < 0 || y.days > 7) return bad('契約の既定が違います（' + CLS[i] + '）'); p.contract[CLS[i]] = { day: y.day, week: y.week, days: y.days }; }
+      if (data.svc !== undefined && data.svc !== null) {   // 店ごとの会計の時間の式（無ければ既定の式）。1人目の秒＋1点の秒×点数、×速さ・ばらつき
+        y = data.svc;
+        var inR = function (v, lo, hi) { return typeof v === 'number' && isFinite(v) && v >= lo && v <= hi; };
+        if (typeof y !== 'object' || Array.isArray(y) || !inR(y.base, 5, 600) || !inR(y.perItem, 0, 60) || !inR(y.slow, 0.3, 3) || !inR(y.cs2, 0, 4)) return bad('会計の時間の式が違います（1人目 5〜600 秒・1点 0〜60 秒・速さ 0.3〜3・ばらつき 0〜4）');
+        var r4 = function (v) { return Math.round(v * 10000) / 10000; };
+        p.svc = { base: r4(y.base), perItem: r4(y.perItem), slow: r4(y.slow), cs2: r4(y.cs2) };
+      }
       return { ok: true, data: p };
     }
     if (kind === 'wages') {
