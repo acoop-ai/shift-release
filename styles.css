@@ -1,4 +1,4 @@
-/* 業務シフト 段1 の画面（0.1.0）。PC を先に（幅 1920 を使い切る）・目次は左のサイド・戻る と TOP はヘッダに固定 */
+/* 【ヒトトキ】業務シフト管理 段1 の画面（0.1.3）。PC を先に（幅 1920 を使い切る）・目次は左のサイド・戻る と TOP はヘッダに固定 */
 :root{
   --border:#e2e8f0; --line:#cbd5e1; --muted:#64748b; --fg:#0f172a; --card:#fff; --bg:#f8fafc; --bg2:#f1f5f9;
   --accent:#1F5E8C; --accentBg:#e8f1fb;
@@ -25,6 +25,7 @@ header.top{position:fixed;top:0;left:0;right:0;height:var(--hh);display:flex;ali
 .hb.toguide{border-color:#f59e0b;background:#fffbeb;color:#92400e;font-weight:700;}
 .hb.menu{display:none;}
 .name{font-weight:800;font-size:20px;white-space:nowrap;display:flex;align-items:center;gap:8px;margin-left:4px;}
+.name .fam{font-size:.8em;color:#334155;margin-right:-6px;}
 .name .mark{width:22px;height:22px;border-radius:5px;background:url("favicon.svg") center/cover;}
 .hs{position:relative;margin-left:8px;}
 .hsearch{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;padding:0 8px;background:#fff;}
@@ -153,6 +154,7 @@ table.grid tbody td.lane{position:relative;height:46px;border-bottom:1px solid v
 table.grid tbody tr.off th.lc .nm{color:var(--muted);text-decoration:line-through;}
 .gl{position:absolute;top:0;bottom:0;width:0;border-left:1px solid var(--bg2);pointer-events:none;}
 .gl.h{border-left-color:var(--border);}
+td.lane .avw{position:absolute;top:0;bottom:0;}             /* 入れる時間（白）: 指を置くと名前と時間が出る・帯の下 */
 .na{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,#f1f5f9 0 5px,#e2e8f0 5px 10px);pointer-events:none;}
 .cz{position:absolute;top:0;bottom:0;background:rgba(100,116,139,.10);pointer-events:none;}
 .ghost{position:absolute;top:6px;height:34px;border:2px dashed var(--accent);background:rgba(31,94,140,.14);border-radius:8px;pointer-events:none;font-size:12px;color:#0b3d75;font-weight:700;padding:0 6px;line-height:30px;white-space:nowrap;overflow:hidden;z-index:2;}
@@ -163,16 +165,29 @@ table.grid tbody tr.off th.lc .nm{color:var(--muted);text-decoration:line-throug
 .bar.auto{border-style:dashed;}
 .bar:focus-visible{outline:3px solid #f59e0b;outline-offset:1px;}
 .bar.sel{box-shadow:0 0 0 3px #f59e0b;}
-.bar.drag{opacity:.85;box-shadow:0 6px 18px rgba(15,23,42,.35);cursor:grabbing;z-index:5;}
+/* 動かしている間: 元の所は薄く・置く先に影（15分の目）・帯はつかんだ所のままマウスに付いてくる */
+.bar.orig{opacity:.3;box-shadow:none;pointer-events:none;}
+.bar.shadow{z-index:3;pointer-events:none;opacity:.6;box-shadow:none;outline:2px dashed #0f172a;outline-offset:1px;}
+.bar.shadow.bad{outline-color:var(--short);opacity:.45;}
+.bar.shadow.out{outline-color:#b45309;}
+.bar.fly{position:fixed;left:0;top:0;z-index:85;pointer-events:none;opacity:.92;box-shadow:0 8px 22px rgba(15,23,42,.38);cursor:grabbing;will-change:transform;}
+.bar.painting{z-index:5;}
+.dtip{position:fixed;left:0;top:0;z-index:86;pointer-events:none;background:#0f172a;color:#fff;font-size:13px;font-weight:700;border-radius:6px;padding:2px 8px;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums;box-shadow:0 2px 8px rgba(15,23,42,.3);}
+.dtip.bad{background:var(--short);}
+.dtip.out{background:#92400e;}
 .bar .sg{height:100%;flex:none;}
 .bar .sg.dim{opacity:.28;}
-.bar .bk{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,rgba(255,255,255,.95) 0 3px,rgba(255,255,255,.55) 3px 6px);border-left:1px solid rgba(15,23,42,.4);border-right:1px solid rgba(15,23,42,.4);pointer-events:none;}
+.bar .bk{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,#fff 0 3px,#cbd5e1 3px 6px);border-left:1px solid #64748b;border-right:1px solid #64748b;pointer-events:none;display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;font-size:11px;font-weight:700;color:#334155;text-shadow:0 0 2px #fff,0 0 2px #fff;}   /* 休憩＝凡例の休憩と同じ縞（作業の色を見せない・この間は人数に数えない） */
 .bar .lb{position:absolute;left:6px;top:0;right:6px;line-height:30px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;text-shadow:0 0 3px rgba(0,0,0,.6);}
+.bar.hasw .lb{left:23px;}
 .bar .bdg{position:absolute;right:3px;top:3px;pointer-events:none;}
 .bar .wn{position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;color:#9a3412;font-weight:900;font-size:12px;line-height:16px;text-align:center;pointer-events:none;border:1px solid #9a3412;}
-.bar .rh{position:absolute;top:0;bottom:0;width:10px;cursor:ew-resize;background:rgba(255,255,255,.75);border:1px solid rgba(15,23,42,.6);display:none;}
-.bar .rh.l{left:0;border-radius:6px 0 0 6px;} .bar .rh.r{right:0;border-radius:0 6px 6px 0;}
-.grid.resize .bar .rh{display:block;}
+.bar .rh{position:absolute;top:0;bottom:0;width:clamp(8px,30%,24px);cursor:ew-resize;z-index:2;touch-action:none;}
+@media (pointer:coarse){.bar .rh{width:clamp(16px,35%,28px);}}
+.bar .rh::after{content:"";position:absolute;top:0;bottom:0;width:6px;background:rgba(255,255,255,.8);border:1px solid rgba(15,23,42,.55);box-sizing:border-box;opacity:0;transition:opacity .12s;}
+.bar:hover .rh::after,.bar:focus-visible .rh::after,.bar.sel .rh::after{opacity:1;}
+.bar .rh.l{left:0;} .bar .rh.l::after{left:0;border-radius:6px 0 0 6px;}
+.bar .rh.r{right:0;} .bar .rh.r::after{right:0;border-radius:0 6px 6px 0;}
 .grid.brush .bar{cursor:crosshair;}
 .grid.place td.lane{cursor:copy;}
 .paintsel{position:absolute;top:2px;bottom:2px;border:2px solid #0f172a;border-radius:4px;pointer-events:none;box-shadow:0 0 0 2px #fff;}
@@ -188,7 +203,6 @@ tr.detail td{background:#fffbeb;border-bottom:1px solid #f59e0b;}
 .dp .info{flex-basis:100%;font-weight:700;}
 .dp .why{flex-basis:100%;color:#9a3412;font-size:13px;}
 
-.bar.drag{pointer-events:none;}
 table.grid th.ax{padding:0;}
 table.grid thead tr.axis th.hr{border-left-color:var(--line);}
 table.grid thead tr.axis th.hr.part{border-left-color:transparent;}
@@ -198,14 +212,38 @@ table.grid tbody td.lane.msg{padding:12px;height:auto;color:var(--muted);}
 .legend i{display:inline-block;width:22px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:4px;}
 .legend i.lg-bk{background:repeating-linear-gradient(135deg,#fff 0 3px,#cbd5e1 3px 6px);border:1px solid #94a3b8;}
 .legend i.lg-auto{border:2px dashed #334155;}
+.legend i.lg-av{background:#fff;border:1px solid #94a3b8;}
 .legend i.lg-na{background:repeating-linear-gradient(135deg,#f1f5f9 0 5px,#e2e8f0 5px 10px);border:1px solid var(--border);}
 .legend .lg-s{display:inline-block;background:var(--shortBg);color:var(--short);font-weight:700;padding:0 5px;border-radius:4px;}
 .legend .lg-o{display:inline-block;background:var(--overBg);color:var(--over);padding:0 5px;border-radius:4px;}
-.drag{position:fixed;left:0;top:0;pointer-events:none;z-index:90;border-radius:8px;padding:4px 10px;font-size:13px;font-weight:700;color:#fff;box-shadow:0 6px 18px rgba(15,23,42,.35);}
+.dragtag{position:fixed;left:0;top:0;pointer-events:none;z-index:90;border-radius:8px;padding:4px 10px;font-size:13px;font-weight:700;color:#fff;box-shadow:0 6px 18px rgba(15,23,42,.35);}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#0f172a;color:#fff;border-radius:10px;padding:8px 14px;font-size:14px;z-index:95;display:flex;gap:10px;align-items:center;max-width:calc(100vw - 32px);}
 .toast button{border:1px solid #64748b;background:transparent;color:#fff;border-radius:7px;padding:3px 9px;cursor:pointer;}
 
 /* ---------- マスターの表（自動保存） ---------- */
+/* 必要な人数: レジの自動（POS）の図（読むだけ）。数は人数・濃いほど多い・枠は下の表で足した分 */
+.nfig{border:1px solid var(--border);border-radius:10px;background:#fff;padding:10px 12px;margin:6px 0 14px;}
+.nfh{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-bottom:6px;}
+.nfh .sh3{margin:0;}
+.nfh .auto{background:var(--accentBg);color:#0b3d75;border:1px solid var(--accent);border-radius:999px;padding:1px 10px;font-size:13px;font-weight:700;}
+.nfh .nfn{color:var(--muted);font-size:13px;}
+.nfw{overflow-x:auto;}
+table.nft{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:13px;font-variant-numeric:tabular-nums;}
+table.nft th,table.nft td{height:24px;padding:0;text-align:center;border-bottom:1px solid #fff;border-left:1px solid #fff;}
+table.nft thead th{font-weight:700;color:#334155;text-align:left;white-space:nowrap;overflow:visible;font-size:12px;}
+table.nft thead th.hr{border-left:1px solid var(--line);padding-left:2px;}
+table.nft .stick{position:sticky;left:0;background:#fff;z-index:1;text-align:left;padding:0 6px;font-weight:700;color:#334155;}
+table.nft td.v1{background:hsl(207,49%,89%);}table.nft td.v2{background:hsl(207,53%,82%);}table.nft td.v3{background:hsl(207,56%,76%);}table.nft td.v4{background:hsl(207,60%,69%);}
+table.nft td.v5{background:hsl(207,64%,63%);}table.nft td.v6{background:hsl(207,68%,56%);}table.nft td.v7{background:hsl(207,71%,50%);}table.nft td.v8{background:hsl(207,75%,43%);color:#fff;font-weight:700;}
+table.nft td.add{box-shadow:inset 0 0 0 2px #b45309;}
+.nfl{font-size:12.5px;color:var(--muted);margin:6px 0 0;}
+.nfl .addk{display:inline-block;width:16px;height:12px;vertical-align:-1px;margin:0 4px 0 10px;box-shadow:inset 0 0 0 2px #b45309;border-radius:2px;}
+.sh3{font-size:16px;margin:10px 0 2px;}
+#h-needAdd{display:inline-block;}
+.nfig .empty{color:var(--muted);font-size:13px;margin:4px 0;}
+tr.regadd td{background:#fffbeb;}
+.rn{margin-top:2px;}
+.regnote{font-size:12px;color:#92400e;font-weight:700;}
 .tw{overflow:auto;border:1px solid var(--border);border-radius:10px;background:#fff;max-height:calc(100vh - var(--hh) - 120px);}
 table.mt{border-collapse:separate;border-spacing:0;font-size:14px;min-width:100%;}
 table.mt th,table.mt td{border-bottom:1px solid var(--border);padding:4px 6px;white-space:nowrap;text-align:left;vertical-align:middle;}
@@ -313,6 +351,7 @@ dialog.guide::backdrop{background:rgba(15,23,42,.45);}
   .hb .mid{display:none;}
   .hb.menu{display:inline-block;}
   .name{font-size:16px;margin-left:0;}
+  .name .fam{display:none;}
   .name .mark{display:none;}
   .hs{display:none;}
   .savest{font-size:12px;}

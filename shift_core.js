@@ -1,10 +1,10 @@
-// 業務シフト 段1 の計算（shift-core-0.1.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフト 段1 の計算（shift-core-0.1.2）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・作業の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・作業の塗り分けは segs＝[{ s, e, t }]（s〜e をすき間なく覆う）。
 //   人の契約: contract＝{ day: 1日の実働の時間, week: 週の時間, days: 週の日数 }（無ければ区分ごとの既定）。帯の長さ＝契約の実働＋決まりの休憩。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.1.1';
+  var VERSION = 'shift-core-0.1.2';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -362,8 +362,41 @@
       used[pick.id][best.d] = true;
       left[pick.id].days--; left[pick.id].work -= workOf(bar);
     }
+    for (var d2 = 0; d2 < 7; d2++) spreadBreaks(days[d2], ctx, need[d2]);   // 休憩を人ごとにずらす（同じ時間に休む人を重ねない）
     days.forEach(function (bars) { bars.sort(function (x, y) { return x.s - y.s || (x.st < y.st ? -1 : 1); }); });
     return days;
+  }
+  /**
+   * 1日の提案の帯の休憩を、人ごとにずらす。手で直した帯（fix）の休憩は動かさない。
+   * 休憩の間はその人を数えない（coverDay と同じ）ので、休憩の所が足りなくならない所 → 同じ作業で同じ時間に休む人が少ない所 → 帯のまん中に近い所、の順で選ぶ。
+   * 置ける所は、帯の 25〜75% の間（始めと終わりの 15 分は空ける）。nd: needDay(ctx, d).by
+   */
+  function spreadBreaks(bars, ctx, nd) {
+    var t0 = ctx.store.open, n = ctx.store.close - t0, cov = coverDay(bars, ctx), rest = {};
+    function arr(o, k) { if (!has(o, k)) { var a = []; for (var i = 0; i < n; i++) a.push(0); o[k] = a; } return o[k]; }
+    function put(b, q, sgn) { for (var t = q; t < q + b.bl; t++) { var k = taskAt(b, t); if (!k || t < t0 || t >= t0 + n) continue; arr(cov, k)[t - t0] -= sgn; arr(rest, k)[t - t0] += sgn; } }
+    (bars || []).forEach(function (b) { if (b.bl) for (var t = b.b; t < b.b + b.bl; t++) { var k = taskAt(b, t); if (k && t >= t0 && t < t0 + n) arr(rest, k)[t - t0]++; } });
+    for (var pass = 0; pass < 2; pass++) {
+      (bars || []).forEach(function (b) {
+        if (b.fix || !b.bl) return;
+        var room = b.e - b.s - b.bl, lo = Math.max(b.s + 1, b.s + Math.floor(room * 0.25)), hi = Math.min(b.e - 1 - b.bl, b.s + Math.ceil(room * 0.75)), mid = b.s + room / 2;
+        if (hi < lo) return;
+        put(b, b.b, -1);   // いまの休憩を外して（この人が入っている形で）比べる
+        var best = b.b, bs = null;
+        for (var q = lo; q <= hi; q++) {
+          var short = 0, same = 0;
+          for (var t = q; t < q + b.bl; t++) {
+            var k = taskAt(b, t); if (!k || t < t0 || t >= t0 + n) continue;
+            var i = t - t0, need = nd && nd[k] ? (nd[k][i] || 0) : 0;
+            short += Math.max(0, need - (arr(cov, k)[i] - 1)); same += arr(rest, k)[i];
+          }
+          var dm = Math.abs(q - mid);
+          if (!bs || short < bs[0] || (short === bs[0] && (same < bs[1] || (same === bs[1] && dm < bs[2])))) { bs = [short, same, dm]; best = q; }
+        }
+        b.b = best; put(b, b.b, 1);
+      });
+    }
+    return bars;
   }
 
   // ================================================================ 窓口で確かめる（形だけ。決まりの見張りは warnings）
@@ -536,7 +569,7 @@
     taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek,
     brkSlots: brkSlots, lenForWork: lenForWork, workOf: workOf, onAt: onAt, taskAt: taskAt, fixBreak: fixBreak, segsFrom: segsFrom,
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
-    coverDay: coverDay, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
+    coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
     isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel
   };
