@@ -1,4 +1,4 @@
-// 【ヒトトキ】業務シフト管理 段1 の画面（shift-web-0.1.3）: レジチーフが、店×週・15分きざみのシフトを作って直す。
+// 【ヒトトキ】業務シフト管理 段1 の画面（shift-web-0.1.4）: レジチーフが、店×週・15分きざみのシフトを作って直す。
 //   1 シフトを作る: 上に時間の軸と、作業ごとの「必要／入る／差」（足りない＝赤の −・余る＝青の ＋）。左に人（契約・日と週の合計・入れる時間）。
 //     人の「置く」をつかんでタイムラインへ離す＝その人の契約の長さの帯（休憩は決まりで入る）。帯はドラッグで動かす（時刻・人の行・上の曜日の札へ＝その日へ）。
 //     時間を変える＝帯の左右の端をつまむ（15分の目・30分より短くしない）か、直す欄で時刻を選ぶ。変えたら、帯と人の行に契約との差（短い＝灰の −・残業＝赤の ＋）。
@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.1.3'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.1.4'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -83,7 +83,7 @@
     barEls: {}, laneEls: {}, rowEls: {}, strip: {}, sum: null, warn: [], dq: []
   };
   var pref = loadPref();
-  A.view = /^(reg|all|each)$/.test(pref.view) ? pref.view : 'reg';
+  A.view = /^(reg|all|each)$/.test(pref.view) ? pref.view : 'all';
   function can(k) { return !!(A.S && A.S.can && A.S.can[k]); }
   function nextMonday() { var d = new Date(); var m = C.mondayOf(d.getFullYear(), d.getMonth() + 1, d.getDate()); return C.addDays(m, 7); }
 
@@ -346,8 +346,10 @@
     g.style.width = (lc + n * w) + 'px';
     g.classList.toggle('brush', !!A.brush);
     g.classList.toggle('place', !!A.place);
+    g.classList.toggle('vreg', A.view === 'reg');   // レジだけの形: レジ以外の作業の塗りを薄く（帯は作り直さない）
+    A.lc = lc;
     var hk = [lc, w, A.t0, A.t1, A.view, A.ctx.store.open, A.ctx.store.close, JSON.stringify(activeTasks())].join('|');
-    if (hk !== A.headKey || !$('ghead').rows.length) { renderHead(); A.headKey = hk; }   // 見出しは形が変わったときだけ作り直す（置く・動かすたびには作らない）
+    if (hk !== A.headKey || !$('ghead').rows.length) { var th0 = performance.now(); renderHead(); A.headKey = hk; mark('見出しを描く', performance.now() - th0); }   // 見出しは形が変わったときだけ作り直す（置く・動かすたびには作らない）
     g.style.setProperty('--hw', (4 * w) + 'px'); g.style.setProperty('--hoff', (((4 - A.t0 % 4) % 4) * w) + 'px');
     renderBody();
     refreshCalc();
@@ -372,14 +374,23 @@
     renderNotice();
     renderModeHint();
   }
+  var SUM = { id: '__sum', name: '合計', color: null };   // 全部の作業の合計の行（入る人数・必要・差）
   function viewRows() {
     var ts = activeTasks(), reg = C.regTask(ts), rows = [];
-    if (A.view === 'reg') { if (reg) rows.push([reg, 'need'], [reg, 'cov'], [reg, 'df']); }
-    else if (A.view === 'all') ts.forEach(function (t) { rows.push([t, 'df']); });
-    else ts.forEach(function (t) { rows.push([t, 'need'], [t, 'cov'], [t, 'df']); });
+    var share = ts.filter(function (t) { return C.modeOf(t) === 'share'; });
+    if (A.view === 'reg') { if (reg) rows.push([reg, 'need'], [reg, 'cov'], [reg, 'df']); share.forEach(function (t) { rows.push([t, 'cd']); }); }
+    else if (A.view === 'all') { rows.push([SUM, 'sum']); ts.forEach(function (t) { rows.push([t, 'cd']); }); }
+    else { rows.push([SUM, 'need'], [SUM, 'cov'], [SUM, 'df']); ts.forEach(function (t) { rows.push([t, 'need'], [t, 'cov'], [t, 'df']); }); }
     return rows;
   }
   var KLABEL = { need: '必要', cov: '入る', df: '差' };
+  /** 見出しの左の字: 1行の行は「必要・入る・差」。2行・3行の行は、ますの段と同じ高さに段の名前を積む */
+  function rowKey(task, k) {
+    var share = task !== SUM && C.modeOf(task) === 'share', reg = task !== SUM && task.kind === 'reg';
+    if (k === 'cd') return h('span', { class: 'kk st2' }, h('span', { text: '入る' }), h('span', { text: share ? '受け' : reg ? '差・＋は応援' : '差' }));
+    if (k === 'sum') return h('span', { class: 'kk st3' }, h('span', { text: '入る' }), h('span', { text: '必要' }), h('span', { text: '差' }));
+    return h('span', { class: 'kk', text: share && k === 'need' ? '受けたい' : share && k === 'df' ? '受け' : KLABEL[k] });
+  }
   function renderHead() {
     var head = $('ghead'); clear(head);
     var n = A.t1 - A.t0, w = A.w, st = A.ctx.store;
@@ -388,17 +399,25 @@
     head.appendChild(axr);
     A.strip = {};
     viewRows().forEach(function (r) {
-      var task = r[0], k = r[1];
-      var th = h('th', { class: 'lc', scope: 'row' }, h('div', { class: 'ndl' }, (k === 'df' || k === 'need') ? [h('span', { class: 'sw', style: { background: task.color } }), task.name] : '', h('span', { class: 'kk', text: KLABEL[k] })));
-      var strip = h('div', { class: 'strip' + (k === 'df' ? ' df' : ''), style: { gridTemplateColumns: 'repeat(' + n + ',' + w + 'px)' } });
+      var task = r[0], k = r[1], named = k === 'df' || k === 'need' || k === 'cd' || k === 'sum';
+      var share = task !== SUM && C.modeOf(task) === 'share';
+      var nm = task === SUM ? h('b', { class: 'snm', text: '合計' }) : [h('span', { class: 'sw', style: { background: task.color } }), h('span', { class: 'tn', text: task.name, title: task.name + (share ? '（兼務＝人を置かず、レジの余りで受ける）' : '') }), share ? h('span', { class: 'shtag', text: '兼務' }) : null];
+      var th = h('th', { class: 'lc', scope: 'row' }, h('div', { class: 'ndl' }, named ? nm : '', rowKey(task, k)));
+      var lines = k === 'cd' ? 2 : k === 'sum' ? 3 : 1;
+      var strip = h('div', { class: 'strip' + (k === 'df' ? ' df' : k === 'cd' ? ' cd' : k === 'sum' ? ' sum' : ''), style: { gridTemplateColumns: 'repeat(' + n + ',' + w + 'px)' } });
       var cells = [];
-      for (var t2 = A.t0; t2 < A.t1; t2++) { var sp = h('span', { class: (t2 % 4 === 0 ? 'h0' : '') + (t2 < st.open || t2 >= st.close ? ' closed' : '') }); strip.appendChild(sp); cells.push(sp); }
+      for (var t2 = A.t0; t2 < A.t1; t2++) {
+        var sp = h('span', { class: (t2 % 4 === 0 ? 'h0' : '') + (t2 < st.open || t2 >= st.close ? ' closed' : '') });
+        if (lines > 1) { sp._l = []; for (var q = 0; q < lines; q++) { var ln = document.createElement(q ? 'i' : 'b'); sp.appendChild(ln); sp._l.push(ln); } }
+        strip.appendChild(sp); cells.push(sp);
+      }
       (A.strip[task.id] = A.strip[task.id] || {})[k] = cells;
-      head.appendChild(h('tr', { class: 'nd' + (k === 'df' ? ' dfrow' : '') }, th, h('th', { class: 'ax', colspan: A.segs.length }, strip)));
+      head.appendChild(h('tr', { class: 'nd' + (k === 'df' ? ' dfrow' : k === 'cd' ? ' cdrow' : k === 'sum' ? ' sumrow' : '') }, th, h('th', { class: 'ax', colspan: A.segs.length }, strip)));
     });
     // 縦に積んだ見出しの行を、それぞれの高さで上に残す
-    var top = 0;
-    Array.prototype.forEach.call(head.rows, function (row) { var hgt = row.getBoundingClientRect().height || (row.className === 'axis' ? 25 : 21); Array.prototype.forEach.call(row.cells, function (c) { c.style.top = top + 'px'; }); top += hgt; });
+    //   高さを先に全部読んでから書く（読む・書くを交互にすると、行ごとに並べ直しが走る）
+    var hs = Array.prototype.map.call(head.rows, function (row) { return row.getBoundingClientRect().height || (row.className === 'axis' ? 25 : 21); }), top = 0;
+    Array.prototype.forEach.call(head.rows, function (row, i) { Array.prototype.forEach.call(row.cells, function (c) { c.style.top = top + 'px'; }); top += hs[i]; });
   }
   function renderBody() {
     var body = $('gbody'); clear(body);
@@ -440,10 +459,10 @@
     var w = A.w; clear(el);
     el.style.left = ((b.s - A.t0) * w) + 'px'; el.style.width = Math.max(4, (b.e - b.s) * w - 1) + 'px';
     var names = [];
-    b.segs.forEach(function (g) { var t = taskOf(g.t); var nm = t ? t.name : '?'; if (names.indexOf(nm) < 0) names.push(nm); el.appendChild(h('div', { class: 'sg' + (A.view === 'reg' && t && t.kind !== 'reg' ? ' dim' : ''), style: { width: ((g.e - g.s) * w) + 'px', background: t ? t.color : '#64748b' } })); });
-    if (b.bl) el.appendChild(h('div', { class: 'bk', title: '休憩 ' + hm(b.b) + '〜' + hm(b.b + b.bl) + '（この間は数えない）', style: { left: ((b.b - b.s) * w) + 'px', width: (b.bl * w) + 'px' } }, b.bl * w >= 34 ? '休憩' : b.bl * w >= 16 ? '休' : ''));   // 休憩は作業の色を見せない（凡例の休憩と同じ縞）
+    b.segs.forEach(function (g) { var t = taskOf(g.t); var nm = t ? t.name : '?'; if (names.indexOf(nm) < 0) names.push(nm); el.appendChild(h('div', { class: 'sg' + (t && t.kind !== 'reg' ? ' nr' : ''), style: { width: ((g.e - g.s) * w) + 'px', background: t ? t.color : '#64748b' } })); });
+    var p = staffOf(b.st), ed = can('edit') && !(p && p.masked);
+    if (b.bl) el.appendChild(h('div', { class: 'bk' + (ed ? ' mv' : ''), title: '休憩 ' + hm(b.b) + '〜' + hm(b.b + b.bl) + '（この間は数えない）' + (ed ? '。つかむと休憩だけを動かす' : ''), style: { left: ((b.b - b.s) * w) + 'px', width: (b.bl * w) + 'px' } }, b.bl * w >= 34 ? '休憩' : b.bl * w >= 16 ? '休' : ''));   // 休憩は作業の色を見せない（凡例の休憩と同じ縞）
     el.appendChild(h('span', { class: 'lb', text: hm(b.s) + '–' + hm(b.e) + ' ' + names.join('・') }));
-    var p = staffOf(b.st);
     if (can('edit') && !(p && p.masked)) { el.appendChild(h('div', { class: 'rh l', 'data-side': 'l', title: '始めを動かす' })); el.appendChild(h('div', { class: 'rh r', 'data-side': 'r', title: '終わりを動かす' })); }
     el.setAttribute('aria-label', (p ? p.name : '') + ' ' + hm(b.s) + '〜' + hm(b.e) + '（休憩 ' + (b.bl * 15) + '分・' + names.join('・') + '）' + (b.fix ? '' : '・提案の帯'));
   }
@@ -457,7 +476,11 @@
     lg.appendChild(h('li', null, h('span', { class: 'bd ot', text: '＋1.5h' }), ' 残業'));
     lg.appendChild(h('li', null, h('span', { class: 'bd less', text: '−1.0h' }), ' 契約より短い'));
     lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '−1' }), ' 足りない'));
-    lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '+1' }), ' 余る'));
+    lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '+1' }), ' 余る（レジの余りは、サービスカウンター・品出し・前出しの応援に回せる）'));
+    if (activeTasks().some(function (t) { return C.modeOf(t) === 'share'; })) {
+      lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '○' }), ' 兼務の作業をレジの余りで受けられる'));
+      lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '✕' }), ' 受けられない（レジに余りがない）'));
+    }
   }
 
   // ---- 計算して数字を入れる（ドラッグ中も、置いた後も、同じ道。窓口に行かない）
@@ -485,21 +508,42 @@
       e.className = 'ds' + (q ? ' bad' : '');
     }
   }
+  /**
+   * 見出しの数を入れる（ドラッグの1コマごとにも通る＝字と印だけを替える）。
+   * 差＝入る−必要（−＝足りない・＋＝余り。レジの余りは応援に回せる）。兼務の作業は差の代わりに「受け」（○＝レジの余りで受けられる・✕＝受けられない）。
+   */
   function updateStrip(nd, cov) {
-    var st = A.ctx.store;
+    var st = A.ctx.store, ts = activeTasks(), tot = null;
+    if (A.strip.__sum) {   // 合計＝全部の作業（使う物）の入る人数と必要（兼務の作業の受けたい人数は必要に入れない）
+      tot = { need: [], cov: [] };
+      for (var j = 0; j < nd.n; j++) { var a = 0, b = 0; ts.forEach(function (t) { a += (nd.by[t.id] || [])[j] || 0; b += (cov[t.id] || [])[j] || 0; }); tot.need.push(a); tot.cov.push(b); }
+    }
     Object.keys(A.strip).forEach(function (tid) {
-      var s = A.strip[tid], need = nd.by[tid] || [], c = cov[tid] || [];
+      var s = A.strip[tid], isSum = tid === SUM.id, task = isSum ? null : taskOf(tid), share = !!task && C.modeOf(task) === 'share';
+      var need = isSum ? tot.need : share ? ((nd.want || {})[tid] || []) : (nd.by[tid] || []), c = isSum ? tot.cov : (cov[tid] || []);
+      var ok = share ? C.shareOk(nd, cov, A.ctx, tid) : null;
       for (var t = A.t0; t < A.t1; t++) {
-        var i = t - A.t0, k = t - nd.t0, open = t >= st.open && t < st.close;
-        var nv = open ? (need[k] || 0) : 0, cv = (k >= 0 && k < nd.n) ? (c[k] || 0) : 0;
-        if (s.need) setCell(s.need[i], open && nv ? String(nv) : '', '');
+        var i = t - A.t0, k = t - nd.t0, inDay = k >= 0 && k < nd.n, open = t >= st.open && t < st.close;
+        var nv = open && inDay ? (need[k] || 0) : 0, cv = inDay ? (c[k] || 0) : 0, x = cv - nv, dt, dc;
+        if (share) { var o = ok && inDay ? ok[k] : null; dt = !open || o === null ? '' : o ? '○' : '✕'; dc = !open || o === null ? '' : o ? 'ok' : 's'; }
+        else { dt = !open || x === 0 ? '' : (x < 0 ? '−' + (-x) : '+' + x); dc = !open || x === 0 ? '' : x <= -2 ? 's2' : x < 0 ? 's' : 'o'; }
+        if (s.need) setCell(s.need[i], nv ? String(nv) : '', share ? 'sh' : '');
         if (s.cov) setCell(s.cov[i], cv ? String(cv) : '', '');
-        if (s.df) { var x = cv - nv; setCell(s.df[i], !open || x === 0 ? '' : (x < 0 ? '−' + (-x) : '+' + x), !open || x === 0 ? '' : x <= -2 ? 's2' : x < 0 ? 's' : 'o'); }
+        if (s.df) setCell(s.df[i], dt, dc);
+        if (s.cd) setLines(s.cd[i], [cv ? String(cv) : '', dt], dc);
+        if (s.sum) setLines(s.sum[i], [open && cv ? String(cv) : '', nv ? String(nv) : '', dt], dc);
       }
     });
   }
   function setCell(sp, txt, cls) {
     if (sp.textContent !== txt) sp.textContent = txt;
+    var base = sp._base; if (base === undefined) base = sp._base = sp.className;
+    var c = base + (cls ? ' ' + cls : '');
+    if (sp.className !== c) sp.className = c;
+  }
+  /** 段のあるます（上＝入る人数・下＝差など）。段の字と、ますの色の印だけを替える */
+  function setLines(sp, txts, cls) {
+    for (var q = 0; q < txts.length; q++) if (sp._l[q].textContent !== txts[q]) sp._l[q].textContent = txts[q];
     var base = sp._base; if (base === undefined) base = sp._base = sp.className;
     var c = base + (cls ? ' ' + cls : '');
     if (sp.className !== c) sp.className = c;
@@ -606,7 +650,19 @@
   function undoToast(msg) { toast(msg, { label: '元に戻す', fn: function () { undoRedo(A.undo, A.redo); } }); }
   $('undo').addEventListener('click', function () { undoRedo(A.undo, A.redo); });
   $('redo').addEventListener('click', function () { undoRedo(A.redo, A.undo); });
-  document.querySelectorAll('#views button').forEach(function (b) { b.addEventListener('click', function () { A.view = b.getAttribute('data-v'); savePref(); renderShift(); }); });
+  document.querySelectorAll('#views button').forEach(function (b) { b.addEventListener('click', function () { var v = b.getAttribute('data-v'); if (v === A.view) return; A.view = v; savePref(); switchView(); }); });
+  /** 見る形を替える: 上の見出しと数だけを描き直す（人の行・帯はそのまま＝速い）。表がまだ無いときは全部を描く */
+  function switchView() {
+    if (A.screen !== 'shift' || !A.S) return;
+    if (!A.W || !$('ghead').rows.length || !A.segs || !A.lc) { renderShift(); return; }
+    var t0p = performance.now();
+    document.querySelectorAll('#views button').forEach(function (x) { x.setAttribute('aria-checked', String(x.getAttribute('data-v') === A.view)); });
+    $('grid').classList.toggle('vreg', A.view === 'reg');
+    var th0 = performance.now(); renderHead(); mark('見出しを描く', performance.now() - th0);
+    A.headKey = [A.lc, A.w, A.t0, A.t1, A.view, A.ctx.store.open, A.ctx.store.close, JSON.stringify(activeTasks())].join('|');
+    updateStrip(A.need[A.day], C.coverDay(A.W.days[A.day], A.ctx));
+    mark('描く', performance.now() - t0p);
+  }
   $('propose').addEventListener('click', function () {
     if (!A.W || !can('edit')) return;
     var t0 = performance.now();
@@ -689,8 +745,8 @@
     var barE = t.closest('.bar');
     if (barE) {
       var f = findBar(barE.getAttribute('data-id')); if (!f) return;
-      var p = staffOf(f.b.st), touch = e.pointerType === 'touch', rh = t.closest('.rh');
-      var kind = !can('edit') || (p && p.masked) ? 'click' : touch ? (rh ? 'resize' : 'click') : A.brush ? 'paint' : rh ? 'resize' : 'move';   // 端＝時間を変える（指でも）・真ん中＝動かす
+      var p = staffOf(f.b.st), touch = e.pointerType === 'touch', rh = t.closest('.rh'), bk = t.closest('.bk');
+      var kind = !can('edit') || (p && p.masked) ? 'click' : touch ? (rh ? 'resize' : bk ? 'brk' : 'click') : A.brush ? 'paint' : rh ? 'resize' : bk ? 'brk' : 'move';   // 端＝時間を変える・休憩の縞＝休憩だけを動かす（指でも）・ほか＝帯ごと動かす
       var r = laneRect(), s0 = slotAt(e.clientX, r);
       D = { kind: kind, id: f.b.id, d: f.d, b0: C.clone(f.b), side: rh ? rh.getAttribute('data-side') : '', x0: e.clientX, y0: e.clientY, el: barE, on: false, off: s0 - f.b.s, from: s0 };
       if (kind !== 'click') e.preventDefault();
@@ -723,7 +779,7 @@
   /** 動かす・伸び縮みを始める: 元の所は薄く残す・置く先に同じ長さと色の影（15分の目）・動かすときは帯がつかんだ所のままマウスに付いてくる */
   function startDrag() {
     if (D.kind === 'paint') D.el.classList.add('painting');
-    if (D.kind === 'move' || D.kind === 'resize') {
+    if (D.kind === 'move' || D.kind === 'resize' || D.kind === 'brk') {
       var r = laneRect(), br = D.el.getBoundingClientRect();
       D.lx0 = D.x0 - r.left;                                   // つかんだ所（行の中の位置）。画面や枠を送っても、行からの位置で測る
       D.sh = h('div', { class: 'bar shadow', 'aria-hidden': 'true' }); drawBar(D.sh, D.b0); D.el.parentNode.appendChild(D.sh);
@@ -765,6 +821,10 @@
       var lr2 = laneOf(b0.st);
       if (sameFrame('r' + ns + '|' + ne)) { placeTip(D.nb || b0, lr2, x, y); return done(t0); }
       var nb = C.setRange(b0, ns, ne, A.ctx.P); D.nb = nb; drawBar(D.sh, nb); shadowText(nb); placeTip(nb, lr2, x, y); preview(replaceIn(D.d, D.id, nb));
+    } else if (D.kind === 'brk') {   // 休憩だけを帯の中で動かす（15分の目・帯の外へは出ない）
+      var kb = C.moveBreak(D.b0, ds), lr3 = laneOf(D.b0.st);
+      if (sameFrame('k' + kb.b)) { placeTip(D.nb || D.b0, lr3, x, y); return done(t0); }
+      D.nb = kb; drawBar(D.sh, kb); shadowText(kb); placeTip(kb, lr3, x, y); preview(replaceIn(D.d, D.id, kb));
     } else if (D.kind === 'paint') {
       var a = Math.max(D.b0.s, Math.min(D.from, s)), z = Math.min(D.b0.e, Math.max(D.from, s) + 1);
       if (sameFrame('p' + a + '|' + z)) return done(t0);
@@ -786,11 +846,14 @@
   function lenText(n) { var hh = Math.floor(n / 4), mm = (n % 4) * 15; return (hh ? hh + '時間' : '') + (mm ? mm + '分' : ''); }
   function sameFrame(k) { if (D.fk === k) return true; D.fk = k; return false; }
   /** 行の位置と、表の見出しの下の端（測る物はここだけ・書く前に呼ぶ） */
-  function laneOf(pid) { var ln = A.laneEls[pid], q = ln ? ln.getBoundingClientRect() : null; return q ? { left: q.left, top: q.top, hd: $('ghead').getBoundingClientRect().bottom } : null; }
+  function laneOf(pid) { var ln = A.laneEls[pid], q = ln ? ln.getBoundingClientRect() : null; return q ? { left: q.left, top: q.top, hd: headBottom() } : null; }
+  /** 上に残る見出しの下の端（見出しの箱は枠と一緒に流れるので、残っている最後の行のますで測る） */
+  function headBottom() { var rs = $('ghead').rows; return rs.length ? rs[rs.length - 1].cells[0].getBoundingClientRect().bottom : 0; }
   /** 影の印と時刻の札の字（曜日の札の上では影を消して、行き先の曜日を出す） */
   function shadowText(b, toDay) {
     var sh = D.sh, tip = $('dtip'), txt, bad = false, out = false;
     if (toDay !== undefined) { sh.hidden = true; txt = C.DAYS[toDay] + '曜へ（同じ人・同じ時刻 ' + hm(D.b0.s) + '〜' + hm(D.b0.e) + '）'; }
+    else if (D.kind === 'brk') { sh.hidden = false; txt = '休憩 ' + hm(b.b) + '〜' + hm(b.b + b.bl) + (b.b === D.b0.b ? '（元の時刻）' : ''); }
     else {
       sh.hidden = false; bad = overlaps(dayBars(A.day), b, D.id);
       var p = staffOf(b.st), av = p && C.availOf(p, A.day);
@@ -834,7 +897,7 @@
   function replaceIn(d, id, nb) { var out = dayBars(d).filter(function (o) { return o.id !== id; }); if (nb) out.push(nb); return out; }
   function removeFrom(d, id) { return dayBars(d).filter(function (o) { return o.id !== id; }); }
   function preview(bars) { refreshCalc({ d: A.day, bars: bars }); }
-  function autoScroll(y) { var wr = $('gridwrap'), r = wr.getBoundingClientRect(); if (y < r.top + 80 && y > r.top - 400 && wr.scrollTop > 0) wr.scrollTop -= 8; else if (y > r.bottom - 24 && y < r.bottom + 200) wr.scrollTop += 8; }
+  function autoScroll(y) { var wr = $('gridwrap'), r = wr.getBoundingClientRect(), top = Math.max(r.top + 80, headBottom() + 16); if (y < top && y > r.top - 400 && wr.scrollTop > 0) wr.scrollTop -= 8; else if (y > r.bottom - 24 && y < r.bottom + 200) wr.scrollTop += 8; }
   function endDrag(d, pt, t0) {
     clearDrag(d);
     if (d.kind === 'move' && d.nb) {
@@ -843,6 +906,7 @@
       commitResult(putBar(d.id, d.nb, undefined, '動かす'), t0, '', [d.b0.st, d.nb.st]); return;
     }
     if ((d.kind === 'resize' || d.kind === 'paint') && d.nb) { commitResult(putBar(d.id, d.nb, undefined, d.kind === 'resize' ? '時間を変える' : '塗る'), t0, '', [d.b0.st]); return; }
+    if (d.kind === 'brk' && d.nb) { if (d.nb.b === d.b0.b) { renderShift(); return; } commitResult(putBar(d.id, d.nb, undefined, '休憩を動かす'), t0, '', [d.b0.st]); return; }
     if (d.kind === 'chip') { if (d.target) { var f = findBar(d.target.id); commitResult(putBar(d.target.id, C.paint(f.b, d.target.a, d.target.z, d.task), undefined, '塗る'), t0, '', [f.b.st]); } else renderShift(); return; }
     if (d.kind === 'place') { var hit = hitAt(pt.x, pt.y); if (hit.pid) commitPlace(d.pid, A.placeS, t0); else { A.place = null; renderShift(); } return; }
     renderShift();
@@ -1088,12 +1152,12 @@
     rows.concat(ro() ? [] : [{ id: '', task: '', days: [true, true, true, true, true, true, true], s: A.ctx.store.open, e: A.ctx.store.close, n: 1, isNew: true }]).forEach(function (r, i) {
       var tsel = h('select', { 'aria-label': '作業', disabled: ro(), onchange: function () { if (r.isNew) { r.id = 'r' + hex(6); delete r.isNew; r.task = this.value; rows.push(r); save(); redraw(wrap, renderNeed); return; } r.task = this.value; save(); } });
       if (r.isNew) tsel.appendChild(h('option', { value: '', text: '（作業を選んで行を足す）' }));
-      ts.forEach(function (t) { tsel.appendChild(h('option', { value: t.id, text: t.name + (regT && t.id === regT.id ? '（自動の分に足す）' : '') + (t.off ? '（休み）' : ''), selected: t.id === r.task })); });
-      var isReg = !r.isNew && regT && r.task === regT.id;
+      ts.forEach(function (t) { tsel.appendChild(h('option', { value: t.id, text: t.name + (regT && t.id === regT.id ? '（自動の分に足す）' : '') + (C.modeOf(t) === 'share' ? '（兼務）' : '') + (t.off ? '（休み）' : ''), selected: t.id === r.task })); });
+      var isReg = !r.isNew && regT && r.task === regT.id, isShare = !r.isNew && C.modeOf(taskOf(r.task)) === 'share';
       var cks = h('div', { class: 'cks' });
       C.DAYS.forEach(function (dn, d) { cks.appendChild(h('label', null, dn, h('input', { type: 'checkbox', checked: !!r.days[d], disabled: ro() || r.isNew, 'aria-label': dn + '曜', onchange: function () { r.days[d] = this.checked; save(); } }))); });
       var tm = function (k) { return txt(hm(r[k]), function (v, el) { var x = C.parseHm(v); if (x === null) { el.classList.add('bad'); $('needErr').textContent = '⚠ 時刻は 10:00 の形（15分きざみ）'; return; } el.classList.remove('bad'); r[k] = x; save(); }, { cls: 'tm', label: k === 's' ? '始め' : '終わり', disabled: r.isNew, max: 8 }); };
-      tb.appendChild(h('tr', { class: r.isNew ? 'new' : (isReg ? 'regadd' : null) }, h('td', { class: 'stick' }, tsel, isReg ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: 'レジに足す（見守り・有人レジなど）' })) : null), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
+      tb.appendChild(h('tr', { class: r.isNew ? 'new' : (isReg ? 'regadd' : null) }, h('td', { class: 'stick' }, tsel, isReg ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: 'レジに足す（見守り・有人レジなど）' })) : isShare ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '兼務: 人は置かず、この時間はレジの余りで受ける' })) : null), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
         h('td', null, numIn(r.n, function (v, el) { if (!(v >= 0 && v <= 20 && Math.round(v) === v)) { el.classList.add('bad'); $('needErr').textContent = '⚠ 人数は 0〜20'; return; } r.n = v; save(); }, { label: '人数', disabled: r.isNew })),
         h('td', null, r.isNew || ro() ? '' : h('button', { type: 'button', class: 'btn sm warn', text: '行を消す', onclick: function () { rows.splice(i, 1); save(); redraw(wrap, renderNeed); } }))));
     });
@@ -1113,12 +1177,14 @@
       C.COLORS.forEach(function (c) { sw.appendChild(h('button', { type: 'button', style: { background: c }, 'aria-label': '色 ' + c, 'aria-pressed': String(t.color === c), disabled: ro() || t.isNew, onclick: function () { t.color = c; saveT(); redraw(tw, renderStaff); } })); });
       var ks = h('select', { 'aria-label': '種類', disabled: ro() || t.isNew, onchange: function () { t.kind = this.value; saveT(); } });
       Object.keys(KIND_LB).forEach(function (k) { ks.appendChild(h('option', { value: k, text: KIND_LB[k], selected: t.kind === k })); });
+      var md = C.modeOf(t), ms = t.kind !== 'other' || t.isNew ? h('span', { class: 'note', text: t.isNew ? '' : '常駐' }) : h('select', { 'aria-label': '置き方', disabled: ro(), onchange: function () { t.mode = this.value; saveT(); redraw(tw, renderStaff); } },
+        h('option', { value: 'stay', text: '常駐（必要な人数を置く）', selected: md === 'stay' }), h('option', { value: 'share', text: '兼務（レジの余りで受ける）', selected: md === 'share' }));
       tb.appendChild(h('tr', { class: t.isNew ? 'new' : (t.off ? 'offrow' : null) },
         h('td', { class: 'stick' }, txt(t.name, function (v) { v = v.trim(); if (!v) return; t.name = v; if (t.isNew) { t.id = 't' + hex(5); delete t.isNew; tasks.push(t); saveT(); redraw(tw, renderStaff); return; } saveT(); }, { cls: 'nmi', label: '作業の名前', ph: t.isNew ? '新しい作業の名前' : '', max: 20 })),
-        h('td', null, sw), h('td', null, ks),
+        h('td', null, sw), h('td', null, ks), h('td', null, ms),
         h('td', null, t.isNew ? '' : h('label', null, h('input', { type: 'checkbox', checked: !t.off, disabled: ro(), onchange: function () { t.off = !this.checked; saveT(); redraw(tw, renderStaff); } }), ' 使う'))));
     });
-    tw.appendChild(h('table', { class: 'mt' }, headRow(['作業', '色', '種類', '使う']), tb));
+    tw.appendChild(h('table', { class: 'mt' }, headRow(['作業', '色', '種類', '置き方', '使う']), tb));
 
     var sw2 = $('staffWrap'); clear(sw2); pickClose();
     var staff = C.clone(master('staff').data), act = activeTasks(), masked = staff.some(function (p) { return p.masked; });
@@ -1364,6 +1430,12 @@
       h('div', { class: 'r' }, h('span', { text: '待ちの目安' }), numIn(Math.round(pr.target.share * 100), function (v) { pr.target.share = v / 100; saveP(); }, { label: '待たずに済む客の割合（%）' }), '% の客が', numIn(pr.target.sec, function (v) { pr.target.sec = v; saveP(); }, { label: '待つ秒' }), '秒以内'),
       h('div', { class: 'r' }, h('span', { text: '1日の上限' }), numIn(pr.dayMax, function (v) { pr.dayMax = v; saveP(); }, { label: '1日の上限（時間）' }), '時間'),
       h('div', { class: 'r' }, h('span', { text: '1回の最短' }), numIn(pr.minLen, function (v) { pr.minLen = v; saveP(); }, { label: '1回の最短（時間）' }), '時間'),
+      (function () {
+        var X = pr.regExtra || C.DEFAULT_PARAMS.regExtra;
+        function setX(k, v, el) { if (!(Math.round(v) === v && (k === 'add' ? v >= 0 && v <= 3 : v >= 1 && v <= 10))) { el.classList.add('bad'); $('storeErr').textContent = k === 'add' ? '⚠ 余分は 0〜3 人' : '⚠ 必要は 1〜10 人'; return; } pr.regExtra = { add: X.add, from: X.from }; pr.regExtra[k] = v; X = pr.regExtra; saveP(); }
+        return h('div', { class: 'r', id: 'regExtra' }, h('span', { text: 'レジの余分（提案）' }), '必要が', numIn(X.from, function (v, el) { setX('from', v, el); }, { label: 'レジの必要が何人以上の時間に' }), '人以上の時間は', numIn(X.add, function (v, el) { setX('add', v, el); }, { label: '多く置く人数' }), '人多く置く',
+          h('p', { class: 'note', text: '余った人は応援（サービスカウンター・品出し・前出し）へ。推奨＝2人以上で1人。' }));
+      })(),
       pr.brk.map(function (b, i) { return h('div', { class: 'r' }, h('span', { text: '休憩の決まり ' + (i + 1) }), '拘束が', numIn(b.over, function (v) { b.over = v; saveP(); }, { label: '拘束の時間' }), '時間を超えたら', numIn(b.min, function (v) { b.min = v; saveP(); }, { label: '休憩の分' }), '分'); })));
     form.appendChild(h('div', { class: 'card', id: 'card-contract' }, h('h3', { text: '区分ごとの契約の既定' }), h('p', { class: 'note', text: '人ごとに空けた所は、ここを使う。置くときと提案は、この長さで置く。' }),
       C.CLS.map(function (c) { var x = pr.contract[c]; return h('div', { class: 'r' }, h('span', { text: c }), '1日', numIn(x.day, function (v) { x.day = v; saveP(); }, { label: c + ' 1日（時間）' }), '時間・週', numIn(x.week, function (v) { x.week = v; saveP(); }, { label: c + ' 週（時間）' }), '時間・', numIn(x.days, function (v) { x.days = v; saveP(); }, { label: c + ' 日数' }), '日'); })));

@@ -1,10 +1,10 @@
-// 業務シフト 段1 の計算（shift-core-0.1.2）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフト 段1 の計算（shift-core-0.1.4）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・作業の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・作業の塗り分けは segs＝[{ s, e, t }]（s〜e をすき間なく覆う）。
 //   人の契約: contract＝{ day: 1日の実働の時間, week: 週の時間, days: 週の日数 }（無ければ区分ごとの既定）。帯の長さ＝契約の実働＋決まりの休憩。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.1.2';
+  var VERSION = 'shift-core-0.1.4';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -17,6 +17,8 @@
     payPerReg: 2, minReg: 1, fsAtt: 1, fsMin: 4,
     brk: [{ over: 6, min: 45 }, { over: 8, min: 60 }],
     dayMax: 8, minLen: 3, margin: 4,
+    // 提案でレジに置く余分: 必要が from 人以上の時間は add 人多く置く（余った人はサービスカウンター・品出し・前出しへ応援に回す）
+    regExtra: { add: 1, from: 2 },
     contract: { '社員': { day: 8, week: 40, days: 5 }, 'パート': { day: 6, week: 24, days: 4 }, 'アルバイト': { day: 4, week: 12, days: 3 } }
   };
   var ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
@@ -67,6 +69,7 @@
     if (p.svc) ['base', 'perItem', 'slow', 'cs2'].forEach(function (k) { P.svc[k] = num(p.svc[k], P.svc[k]); });
     if (Array.isArray(p.brk) && p.brk.length) P.brk = p.brk.filter(function (r) { return r && isFinite(r.over) && isFinite(r.min); }).map(function (r) { return { over: +r.over, min: +r.min }; });
     if (p.contract) CLS.forEach(function (c) { var x = p.contract[c]; if (x) P.contract[c] = { day: num(x.day, P.contract[c].day), week: num(x.week, P.contract[c].week), days: num(x.days, P.contract[c].days) }; });
+    if (p.regExtra && typeof p.regExtra === 'object') P.regExtra = { add: num(p.regExtra.add, P.regExtra.add), from: num(p.regExtra.from, P.regExtra.from) };
     return P;
   }
   /** 人の契約（無い所は区分の既定）。daySlots・weekSlots は 15 分の数 */
@@ -98,12 +101,18 @@
   function attTask(tasks) { for (var i = 0; i < (tasks || []).length; i++) if (tasks[i].kind === 'att') return tasks[i]; return null; }
   function ruleOn(r, d) { return Array.isArray(r.days) && !!r.days[d]; }
   /**
+   * 持ち場の置き方: 'stay'＝常駐（必要な人数を置く）・'share'＝兼務（人を置かず、レジの余りで受ける）。
+   * レジ・見守りは常駐。サービスカウンター（番号 sc）は書いていなければ兼務（セミセルフ中心の店の普通の形）・ほかは常駐。
+   */
+  function modeOf(t) { if (!t || t.kind !== 'other') return 'stay'; return t.mode === 'share' || t.mode === 'stay' ? t.mode : (t.id === 'sc' ? 'share' : 'stay'); }
+  /**
    * 店×1日の必要な人数（作業ごと・slot ごと）。範囲は営業時間 [open, close)。
    * ctx: { store, tasks, rules, pos, P }。レジ＝POS の客の数から（あれば）＋手の上乗せ。見守り＝フルセルフの客から（あれば）＋手。ほか＝手（作業×曜日×時間帯×人数）。
+   * 兼務の持ち場は by に入れず want（受けたい人数）に入れる＝必要な人数に数えない。
    */
   function needDay(ctx, d) {
-    var st = ctx.store, P = ctx.P, t0 = st.open, n = st.close - st.open, by = {}, info = [];
-    (ctx.tasks || []).forEach(function (t) { var a = []; for (var i = 0; i < n; i++) a.push(0); by[t.id] = a; });
+    var st = ctx.store, P = ctx.P, t0 = st.open, n = st.close - st.open, by = {}, info = [], want = {}, tm = {};
+    (ctx.tasks || []).forEach(function (t) { var a = []; for (var i = 0; i < n; i++) a.push(0); by[t.id] = a; tm[t.id] = t; if (modeOf(t) === 'share') want[t.id] = a.slice(); });
     var reg = regTask(ctx.tasks), att = attTask(ctx.tasks), pos = ctx.pos;
     var hasPos = !!(pos && Array.isArray(pos.cust) && Array.isArray(pos.cust[d]));
     for (var i = 0; i < n; i++) {
@@ -120,9 +129,35 @@
     }
     (ctx.rules || []).forEach(function (r) {
       if (!ruleOn(r, d) || !has(by, r.task)) return;
-      for (var t = Math.max(r.s, t0); t < Math.min(r.e, t0 + n); t++) by[r.task][t - t0] += r.n;
+      var into = has(want, r.task) ? want[r.task] : by[r.task];
+      for (var t = Math.max(r.s, t0); t < Math.min(r.e, t0 + n); t++) into[t - t0] += r.n;
     });
-    return { t0: t0, n: n, by: by, info: info, pos: hasPos };
+    return { t0: t0, n: n, by: by, want: want, info: info, pos: hasPos };
+  }
+  /**
+   * 提案でレジに置く人数（slot ごと）＝必要＋余分。余分＝必要が regExtra.from 人以上の時間は regExtra.add 人・
+   * 兼務の持ち場（使う物）を受けたい時間はその人数（大きい方。余った人がサービスカウンターなどを受ける）。
+   */
+  function regTarget(nd, ctx) {
+    var reg = regTask(ctx.tasks); if (!reg) return null;
+    var X = ctx.P.regExtra || DEFAULT_PARAMS.regExtra, by = nd.by[reg.id] || [], out = [], tm = taskMap(ctx.tasks);
+    for (var i = 0; i < nd.n; i++) {
+      var ex = (by[i] || 0) > 0 && by[i] >= X.from ? X.add : 0, sw = 0;
+      Object.keys(nd.want || {}).forEach(function (tid) { if (tm[tid] && !tm[tid].off) sw += nd.want[tid][i] || 0; });
+      out.push((by[i] || 0) + Math.max(ex, sw));
+    }
+    return out;
+  }
+  /**
+   * 兼務の持ち場を受けられるか（slot ごと）: null＝受けたい時間の外・true＝受けられる・false＝受けられない。
+   * 受けられる＝その持ち場に入っている人＋レジの余り（入る−必要・0 より上）が、受けたい人数に届く。
+   */
+  function shareOk(nd, cov, ctx, tid) {
+    var reg = regTask(ctx.tasks), w = (nd.want || {})[tid], out = [];
+    if (!w) return null;
+    var rn = reg ? nd.by[reg.id] : [], rc = reg ? (cov[reg.id] || []) : [], own = cov[tid] || [];
+    for (var i = 0; i < nd.n; i++) { if (!w[i]) { out.push(null); continue; } var spare = Math.max(0, (rc[i] || 0) - (rn[i] || 0)); out.push((own[i] || 0) + spare >= w[i]); }
+    return out;
   }
   function needWeek(ctx) { var w = []; for (var d = 0; d < 7; d++) w.push(needDay(ctx, d)); return w; }
 
@@ -291,7 +326,9 @@
     var minW = Math.max(1, Math.round(P.minLen * 4));
     for (var d = 0; d < 7; d++) {
       days[d] = ((plan && plan.days && plan.days[d]) || []).filter(function (b) { return b.fix; }).map(clone);
-      need[d] = needDay(ctx, d).by;
+      var nd0 = needDay(ctx, d), rt = regTarget(nd0, ctx), rg = regTask(ctx.tasks);
+      need[d] = nd0.by;
+      if (rt && rg) { need[d] = Object.assign({}, nd0.by); need[d][rg.id] = rt; }   // レジは必要＋余分を目ざす（余った人は応援に回す）
       cov[d] = coverDay(days[d], ctx);
     }
     staff.forEach(function (p) {
@@ -470,7 +507,9 @@
         if (COLORS.indexOf(x.color) < 0) return bad('作業の色が違います');
         if (KINDS.indexOf(x.kind) < 0) return bad('作業の種類が違います');
         if (x.kind === 'reg') regN++; if (x.kind === 'att') attN++;
-        out.push({ id: x.id, name: nm, color: x.color, kind: x.kind, off: !!x.off });
+        var o = { id: x.id, name: nm, color: x.color, kind: x.kind, off: !!x.off };
+        if (x.mode !== undefined && x.mode !== null) { if (x.mode !== 'stay' && x.mode !== 'share') return bad('持ち場の置き方が違います（常駐か兼務）'); if (x.mode === 'share' && x.kind !== 'other') return bad('兼務にできるのは、レジ・見守りのほかの持ち場だけ'); o.mode = x.mode; }
+        out.push(o);
       }
       if (regN !== 1 || attN > 1) return bad('レジの作業は1つ・見守りは1つまで');
       if (ref.prevIds) for (var u = 0; u < ref.prevIds.length; u++) if (!has(ids, ref.prevIds[u])) return bad('一度入れた作業は消せません（「休む」にしてください）');
@@ -538,6 +577,11 @@
         var r4 = function (v) { return Math.round(v * 10000) / 10000; };
         p.svc = { base: r4(y.base), perItem: r4(y.perItem), slow: r4(y.slow), cs2: r4(y.cs2) };
       }
+      if (data.regExtra !== undefined && data.regExtra !== null) {
+        y = data.regExtra;
+        if (typeof y !== 'object' || Array.isArray(y) || !isInt(y.add) || y.add < 0 || y.add > 3 || !isInt(y.from) || y.from < 1 || y.from > 10) return bad('レジの余分が違います（0〜3 人・必要が 1〜10 人以上の時間）');
+        p.regExtra = { add: y.add, from: y.from };
+      }
       return { ok: true, data: p };
     }
     if (kind === 'wages') {
@@ -566,7 +610,7 @@
     hm: hm, parseHm: parseHm, parseRange: parseRange, fmt: fmt, hours: hours, signedH: signedH, has: has, clone: clone,
     normParams: normParams, contractOf: contractOf,
     erlangB: erlangB, erlangC: erlangC, lanes: lanes, svcSec: svcSec,
-    taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek,
+    taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek, modeOf: modeOf, regTarget: regTarget, shareOk: shareOk,
     brkSlots: brkSlots, lenForWork: lenForWork, workOf: workOf, onAt: onAt, taskAt: taskAt, fixBreak: fixBreak, segsFrom: segsFrom,
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,

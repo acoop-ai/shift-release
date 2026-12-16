@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>【ヒトトキ】業務シフト管理</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=0.1.3">
+<link rel="stylesheet" href="styles.css?v=0.1.4">
 </head>
 <body>
 <header class="top" id="top">
@@ -69,9 +69,9 @@
         </div>
         <div class="brow">
           <div class="seg" id="views" role="radiogroup" aria-label="見る形">
+            <button type="button" role="radio" data-v="all">合計と作業ごと</button>
             <button type="button" role="radio" data-v="reg">レジだけ</button>
-            <button type="button" role="radio" data-v="all">全部の作業</button>
-            <button type="button" role="radio" data-v="each">作業ごとの必要と入る</button>
+            <button type="button" role="radio" data-v="each">必要・入る・差を分けて</button>
           </div>
           <div class="acts" id="acts">
             <button type="button" class="btn pri" id="propose">提案を出す</button>

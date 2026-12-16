@@ -135,6 +135,24 @@ table.grid thead tr.axis th.lc{padding:0 8px;color:var(--muted);font-weight:700;
 .strip.df span.s2{background:var(--shortBg2);color:#7f1d1d;font-weight:800;}
 .strip.df span.o{background:var(--overBg);color:var(--over);}
 .strip span.closed{background:repeating-linear-gradient(135deg,#f8fafc 0 4px,#eef2f7 4px 8px);}
+/* 段のあるます（0.1.4）: 上＝入る人数（太い字）・下＝差（−足りない＝赤の仲間・＋余り＝青）。合計の行は 入る・必要・差 の3段。左の字の段と同じ高さにそろえる */
+.strip.cd{height:30px;} .strip.sum{height:42px;}
+.strip.cd span,.strip.sum span{display:flex;flex-direction:column;justify-content:center;align-items:center;line-height:13px;letter-spacing:-.3px;}
+.strip.cd span b,.strip.sum span b{font-size:11px;font-weight:700;color:var(--fg);min-height:13px;}
+.strip.cd span i,.strip.sum span i{font-style:normal;font-size:10px;min-height:13px;}
+.strip.sum span i:first-of-type{color:var(--muted);}
+.strip.cd span.s,.strip.sum span.s{background:var(--shortBg);} .strip.cd span.s i,.strip.sum span.s i:last-child{color:var(--short);font-weight:700;}
+.strip.cd span.s2,.strip.sum span.s2{background:var(--shortBg2);} .strip.cd span.s2 i,.strip.sum span.s2 i:last-child{color:#7f1d1d;font-weight:800;}
+.strip.cd span.o,.strip.sum span.o{background:var(--overBg);} .strip.cd span.o i,.strip.sum span.o i:last-child{color:var(--over);font-weight:700;}
+.strip.cd span.ok i,.strip.df span.ok{color:var(--over);font-weight:700;}
+.strip span.sh{color:var(--muted);font-style:italic;}
+.nd.cdrow .ndl{height:30px;} .nd.sumrow .ndl{height:42px;}
+.ndl .tn{overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.ndl .snm{font-weight:700;}
+.ndl .shtag{flex:none;font-size:10px;padding:0 4px;border-radius:4px;background:var(--bg2);color:var(--muted);border:1px solid var(--line);}
+.ndl .kk{flex:none;}
+.ndl .kk.st2,.ndl .kk.st3{display:flex;flex-direction:column;align-items:flex-end;line-height:13px;font-size:10px;}
+table.grid thead tr.sumrow th{border-bottom:1px solid var(--line);}
 table.grid thead tr.nd:last-child th{border-bottom:2px solid var(--line);}
 table.grid tbody th.lc{vertical-align:top;border-bottom:1px solid var(--border);padding:4px 8px 4px 6px;font-weight:400;}
 .pn{display:flex;align-items:center;gap:6px;}
@@ -176,7 +194,8 @@ td.lane .avw{position:absolute;top:0;bottom:0;}             /* 入れる時間�
 .dtip.bad{background:var(--short);}
 .dtip.out{background:#92400e;}
 .bar .sg{height:100%;flex:none;}
-.bar .sg.dim{opacity:.28;}
+#grid.vreg .bar .sg.nr{opacity:.28;}
+.bar .bk.mv{pointer-events:auto;cursor:grab;} .bar .bk.mv:hover{border-left-color:var(--fg);border-right-color:var(--fg);}   /* 休憩の縞をつかむと休憩だけが動く（0.1.4） */
 .bar .bk{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,#fff 0 3px,#cbd5e1 3px 6px);border-left:1px solid #64748b;border-right:1px solid #64748b;pointer-events:none;display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;font-size:11px;font-weight:700;color:#334155;text-shadow:0 0 2px #fff,0 0 2px #fff;}   /* 休憩＝凡例の休憩と同じ縞（作業の色を見せない・この間は人数に数えない） */
 .bar .lb{position:absolute;left:6px;top:0;right:6px;line-height:30px;font-size:12px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;text-shadow:0 0 3px rgba(0,0,0,.6);}
 .bar.hasw .lb{left:23px;}
