@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.2.5'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.2.6'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -45,6 +45,27 @@
   function barId() { return 'b' + hex(6); }
   var H = function (q) { return C.hours(q); };
   var hm = function (t) { return C.hm(t); };
+  // ⓘ＝説明は画面に置かず、押して開く（もう一度押す・外を押す・Esc で閉じる）。ホバーでも同じ字（title）。中身は利用ガイドにも
+  function info(text, label) { var b = h('button', { type: 'button', class: 'info', 'aria-label': (label || '説明') + '（押すと開く）', 'aria-expanded': 'false', text: 'ⓘ' }); setInfo(b, text); return b; }
+  function setInfo(b, text) { if (!b) return; b.setAttribute('data-info', text); b.title = text; b.hidden = !text; if (b.getAttribute('aria-expanded') === 'true') openInfo(b); }
+  function closeInfo() { var p = $('infoPop'); if (!p || p.hidden) return; p.hidden = true; if (A.infoBtn) A.infoBtn.setAttribute('aria-expanded', 'false'); A.infoBtn = null; }
+  function openInfo(b) {
+    var p = $('infoPop'); if (!p) { p = h('div', { class: 'infopop', id: 'infoPop', role: 'note', hidden: true }); document.body.appendChild(p); }
+    if (A.infoBtn && A.infoBtn !== b) A.infoBtn.setAttribute('aria-expanded', 'false');
+    clear(p); p.appendChild(h('span', { class: 'ip-t', text: b.getAttribute('data-info') || '' })); p.appendChild(h('button', { type: 'button', class: 'ip-x', 'aria-label': '閉じる', text: '×', onclick: function () { var bb = A.infoBtn; closeInfo(); if (bb) bb.focus(); } }));
+    p.hidden = false; A.infoBtn = b; b.setAttribute('aria-expanded', 'true');
+    var r = b.getBoundingClientRect(), w = Math.min(420, window.innerWidth - 24);
+    p.style.maxWidth = w + 'px';
+    var left = Math.max(12, Math.min(r.left + window.scrollX - 8, window.scrollX + window.innerWidth - p.offsetWidth - 12));
+    p.style.left = left + 'px'; p.style.top = (r.bottom + window.scrollY + 6) + 'px';
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('button.info');
+    if (b) { e.preventDefault(); if (A.infoBtn === b) closeInfo(); else openInfo(b); return; }
+    if (!(e.target.closest && e.target.closest('#infoPop'))) closeInfo();
+  }, true);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && A.infoBtn) { var b = A.infoBtn; closeInfo(); b.focus(); } });
+  window.addEventListener('scroll', function (e) { if (A.infoBtn && !(e.target && e.target.id === 'infoPop')) closeInfo(); }, true);
   var toastT = 0;
   function toast(msg, act) {
     var t = $('toast'); clear(t); t.appendChild(h('span', { text: msg }));
@@ -235,7 +256,7 @@
     } else if (A.dept === null || (A.dept && ds.indexOf(A.dept) < 0)) A.dept = first;
     if (ds.length < 2) A.dept = first;   // 部門が1つの店は、その部門
     renderDeptSel();
-    A.ctx.pat = C.patOf(m.pat.data, org); A.ctx.base = A.base || null;
+    A.ctx.pat = C.patOf(m.pat.data, org); A.ctx.base = A.base || null; A.ctx.st0 = A.st0 || null;
     needAll();
     A.t0 = Math.max(0, st.open - 4); A.t1 = Math.min(96, st.close + 4);
   }
@@ -243,9 +264,9 @@
   /** 型の部門の1日の人時の元（月の表から置いた帯の人時）。週を読んだとき・店を開いたときだけ数え直す（帯を動かしても必要は揺れない） */
   function syncBase() {
     if (!A.ctx || A.baseW === A.W) return;
-    A.baseW = A.W; A.base = A.W ? C.patBase(A.W.days, A.ctx) : null;
-    var key = JSON.stringify(A.base); if (key === A.baseKey) return;
-    A.baseKey = key; A.ctx.base = A.base; needAll();
+    A.baseW = A.W; A.base = A.W ? C.patBase(A.W.days, A.ctx) : null; A.st0 = A.W ? C.patStarts(A.W.days, A.ctx) : null;
+    var key = JSON.stringify([A.base, A.st0]); if (key === A.baseKey) return;
+    A.baseKey = key; A.ctx.base = A.base; A.ctx.st0 = A.st0; needAll();
   }
   /** 選べる部門（並びは店の部門の順）: 使う部門で人か持ち場か必要な人数がある部門・使わない部門でも人がいる部門 */
   function deptChoices() {
@@ -369,7 +390,7 @@
     { id: 'post', name: '持ち場の表（印刷）', parts: [['postBand', '日・部門・人の札'], ['postWrap', '持ち場と時間']] },
     { id: 'need', name: '必要な人数（作業ごと）', parts: [['needFig', 'レジ（自動・POS から）'], ['h-needAdd', 'POS で出ない作業（足す分）']] },
     { id: 'staff', name: '人と作業', parts: [['sec-tasks', '作業'], ['sec-people', '人（契約・入れる時間）']] },
-    { id: 'store', name: '店と決まり', parts: [['card-org', '部門と役目'], ['card-pat', '仕事の型（生鮮・品出し）'], ['card-store', '営業時間・台'], ['card-params', '待ち・休憩・上限'], ['card-contract', '契約の既定'], ['card-wages', '時給']] },
+    { id: 'store', name: '店と決まり', parts: [['card-org', '部門と役目'], ['card-pat', '出勤の置き方と仕事の型'], ['card-store', '営業時間・台'], ['card-params', '待ち・休憩・上限'], ['card-contract', '契約の既定'], ['card-wages', '時給']] },
     { id: 'log', name: '記録', parts: [['logWrap', 'だれが・いつ・何を']] }
   ].filter(function (s) { return s.id !== 'month' || MONTH_ON; });
   function prefScreen() { return SCREENS.some(function (s) { return s.id === pref.screen; }) ? pref.screen : 'shift'; }
@@ -657,7 +678,7 @@
     el.style.left = ((b.s - A.t0) * w) + 'px'; el.style.width = Math.max(4, (b.e - b.s) * w - 1) + 'px';
     var names = [], bd = barDeptOf(b), dpb = A.dmap[bd], oth = !!A.dept && bd !== A.dept;
     // 持ち場が空欄の帯＝部門の名前と色（赤や「?」にしない）。ほかの部門の帯＝薄く・頭に部門の名前（押すとその部門の表へ）
-    b.segs.forEach(function (g) { var t = g.t ? taskOf(g.t) : null; var nm = g.t ? (t ? C.postLabel(t, g.no) : '?') : ''; if (nm && names.indexOf(nm) < 0) names.push(nm); el.appendChild(h('div', { class: 'sg' + (t && t.kind !== 'reg' ? ' nr' : '') + (g.t ? '' : ' blank'), style: { width: ((g.e - g.s) * w) + 'px', background: t ? t.color : !g.t && dpb ? dpb.color : '#64748b' } })); });
+    b.segs.forEach(function (g) { var t = g.t ? taskOf(g.t) : null; var nm = g.h ? '手伝い' : g.t ? (t ? C.postLabel(t, g.no) : '?') : ''; if (nm && names.indexOf(nm) < 0) names.push(nm); var gw = (g.e - g.s) * w; el.appendChild(h('div', { class: 'sg' + (t && t.kind !== 'reg' ? ' nr' : '') + (g.t ? '' : ' blank') + (g.h ? ' hp' : ''), title: g.h ? '手伝い ' + hm(g.s) + '〜' + hm(g.e) + '（作る量が下がった後・品出し・パック・片付け・ほかの部門・レジへ。数えない）' : null, style: { width: gw + 'px', backgroundColor: t ? t.color : !g.t && dpb ? dpb.color : '#64748b' } }, g.h && gw >= 40 ? h('span', { class: 'hpt', text: '手伝い' }) : null)); });
     if (!names.length || oth || b.segs.some(function (g) { return !g.t; })) names.unshift(dpb ? dpb.name : '');
     var p = staffOf(b.st), ed = canBar(b);
     el.classList.toggle('oth', oth);
@@ -735,7 +756,7 @@
       e.className = 'ds' + (q ? ' bad' : '');
       var lt = $('lt' + k); if (!lt || !late) continue;
       // 遅番（事務所の帯で閉店まで）: 人数・いない日は赤
-      var lb = C.lateBars(days[k], A.ctx) || [], lt2 = lb.length ? '遅番 ' + lateNames(lb) : '遅番なし';
+      var lb = C.lateBars(days[k], A.ctx) || [], lt2 = !days[k].length ? '' : lb.length ? '遅番 ' + lateNames(lb) : '遅番なし';   // 帯の無い日は出さない
       if (lt.textContent !== lt2) lt.textContent = lt2;
       lt.className = 'lt' + (lb.length ? '' : ' bad');
       lt.title = lb.length ? '閉店まで事務所にいる人: ' + lb.map(function (b) { var p = staffOf(b.st); return p ? p.name : ''; }).join('・') : 'この日は閉店まで事務所にいる人がいません';
@@ -1050,7 +1071,7 @@
     if (!A.W || !can('edit')) return;
     var t0 = performance.now();
     syncBase();
-    var ctx = { store: A.ctx.store, org: A.ctx.org, tasks: A.ctx.tasks, staff: A.ctx.staff.filter(function (p) { return !p.off; }), rules: A.ctx.rules, pos: A.ctx.pos, P: A.ctx.P, pat: A.ctx.pat, base: A.ctx.base };
+    var ctx = { store: A.ctx.store, org: A.ctx.org, tasks: A.ctx.tasks, staff: A.ctx.staff.filter(function (p) { return !p.off; }), rules: A.ctx.rules, pos: A.ctx.pos, P: A.ctx.P, pat: A.ctx.pat, base: A.ctx.base, st0: A.ctx.st0 };
     var only = (A.dept || A.S.depts) ? editScope(true) : null;
     if ((A.dept || A.S.depts) && !only) { toast('置き直せる人がいません（自分の部門を選びます）'); return; }
     var keep = 0; A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.fix && (!only || only[b.st]) && (!A.dept || barDeptOf(b) === A.dept)) keep++; }); });
@@ -1190,6 +1211,7 @@
         if (nos && nos.length) { nos.forEach(function (no) { out.push({ t: t, no: no, label: C.postLabel(t, no), d: d }); }); if (loose[t.id]) out.push({ t: t, no: null, label: t.name + '（番号なし）', d: d }); }
         else out.push({ t: t, no: null, label: t.name, d: d });
       });
+      if (bars.some(function (b) { return barDeptOf(b) === d.id && b.segs.some(function (g) { return g.h; }); })) out.push({ t: null, help: true, no: null, label: '手伝い', d: d });
     });
     return out;
   }
@@ -1205,7 +1227,8 @@
     var cell = {};
     bars.forEach(function (b) {
       var p = staffOf(b.st); if (!p) return;
-      b.segs.forEach(function (g) { for (var t = Math.max(g.s, a); t < Math.min(g.e, z); t++) { if (b.bl && t >= b.b && t < b.b + b.bl) continue; var k = g.t + '#' + (g.no || '') + '#' + (t - ((t - a) % 2)); var l = cell[k] || (cell[k] = []); if (l.indexOf(p.name) < 0) l.push(p.name); } });
+      var bdp = barDeptOf(b);
+      b.segs.forEach(function (g) { for (var t = Math.max(g.s, a); t < Math.min(g.e, z); t++) { if (b.bl && t >= b.b && t < b.b + b.bl) continue; var k = (g.h ? '@help:' + bdp : g.t) + '#' + (g.no || '') + '#' + (t - ((t - a) % 2)); var l = cell[k] || (cell[k] = []); if (l.indexOf(p.name) < 0) l.push(p.name); } });
     });
     var hr = h('tr', null, h('th', { class: 'stick', scope: 'col', text: '持ち場' }));
     for (var t = a; t < z; t += 2) hr.appendChild(h('th', { scope: 'col', class: t % 4 ? 'hh' : 'h0', text: hm(t) }));
@@ -1213,9 +1236,9 @@
     rows.forEach(function (r, i) {
       if (!A.dept && r.d.id !== prev) tb.appendChild(h('tr', { class: 'pg' }, h('th', { class: 'stick', colspan: ncol, style: { boxShadow: 'inset 6px 0 0 ' + r.d.color }, text: r.d.name })));
       prev = r.d.id;
-      var tr = h('tr', { 'data-r': String(i) }, h('th', { class: 'stick', scope: 'row' }, h('span', { class: 'sw', style: { background: r.t.color } }), r.label));
+      var tr = h('tr', { 'data-r': String(i), class: r.help ? 'helprow' : null }, h('th', { class: 'stick', scope: 'row' }, h('span', { class: 'sw' + (r.help ? ' hp' : ''), style: { background: r.help ? r.d.color : r.t.color } }), r.label));
       for (var t2 = a; t2 < z; t2 += 2) {
-        var l = cell[r.t.id + '#' + (r.no || '') + '#' + t2] || [];
+        var l = cell[(r.help ? '@help:' + r.d.id : r.t.id) + '#' + (r.no || '') + '#' + t2] || [];
         tr.appendChild(h('td', { 'data-r': String(i), 'data-t': String(t2), class: (t2 < sp[0] || t2 >= sp[1] ? 'closed' : '') + (l.length > 1 ? ' many' : ''), text: l.join('・') }));
       }
       tb.appendChild(tr);
@@ -1236,6 +1259,7 @@
   }
   function applyPost(pid, ri, t) {
     var row = A.postRows[ri], p = staffOf(pid); if (!row || !p) return;
+    if (row.help) { toast('手伝いの行には置けません（持ち場の行へ）'); return; }
     if (!canP(p)) { toast('ほかの部門の人は直せません'); return; }
     var b = null; dayBars(A.day).forEach(function (x) { if (x.st === pid && ((t >= x.s && t < x.e) || (t + 1 >= x.s && t + 1 < x.e))) b = b || x; });
     if (!b) { toast(p.name + 'さんは ' + hm(t) + '〜 に帯がありません（シフトを作るで置いてから）'); return; }
@@ -1458,7 +1482,7 @@
       (grp || who).appendChild(h('option', { value: p.id, text: p.name }));
     });
     who.value = A.monP || '';
-    $('monLead').textContent = A.monP ? '日を押すと、その日の週の表を開きます。' : 'ますを押すと、その日の時刻と作業' + (canPlan(A.dept) ? 'と月の表の字（出勤・公休・有休）' : '') + 'が下に出ます。名前を押すと、その人の1か月。' + (A.mon && A.mon.plan && A.mon.plan.length ? '「公」「有」＝月の表の公休・有休。' : '');
+    setInfo($('monLead'), A.monP ? '日を押すと、その日の週の表を開きます。' : 'ますを押すと、その日の時刻と作業' + (canPlan(A.dept) ? 'と月の表の字（出勤・公休・有休）' : '') + 'が下に出ます。名前を押すと、その人の1か月。' + (A.mon && A.mon.plan && A.mon.plan.length ? '「公」「有」＝月の表の公休・有休。' : ''));
     $('monImpBtn').hidden = !impDepts().length;
     var wrap = $('monWrap'); clear(wrap);
     if (!A.mon) { wrap.appendChild(h('p', { class: 'loading' }, h('span', { class: 'spin' }), '月を読み込み中…')); return; }
@@ -1551,7 +1575,7 @@
           return h('button', { type: 'button', class: 'btn sm pv' + (cur === o[0] ? ' on' : ''), 'data-pv': o[0], 'aria-pressed': String(cur === o[0]), text: o[1],
             onclick: function () { if (cur === o[0]) return; var t0 = performance.now(); setPlan(p.id, date, o[0]); drawMonthKeep(); var nb = document.querySelector('.pled button[data-pv="' + o[0] + '"]'); if (nb) nb.focus({ preventScroll: true }); mark('月の表の字を替える', performance.now() - t0); } });
         }),
-        h('span', { class: 'tip', text: '押すと自動で保存。出勤＝帯が無ければ' + deptName(A.dept) + 'の帯を置く・休み／なし＝月の表から置いた帯を外す（今日より前の日は帯を変えない）' })));
+        info('押すと自動で保存。出勤＝帯が無ければ' + deptName(A.dept) + 'の帯を置く・休み／なし＝月の表から置いた帯を外す（今日より前の日は帯を変えない）', '月の表の字')));
     }
     box.appendChild(h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn sm pri', text: lab + 'を週の表で開く →', onclick: function () { openDay(date, p.id); } }),
@@ -1724,6 +1748,15 @@
     s.rows.forEach(function (r) { r.raw.forEach(function (v) { var x = MonthImport.readCell(v, {}); if (x.v) c[x.v]++; if (typeof v === 'number') c.n++; }); });
     return '人 ' + s.rows.length + '・出勤 ' + c['出'] + '・公休 ' + c['公休'] + '・有休 ' + c['有休'] + (c.n ? '・数字 ' + c.n : '');
   }
+  /** そろって始まる部門で、店が始まりを決めていなければ: 時刻の無い「出」＝表でいちばん多い出勤の時刻（同じ数なら早い方）から */
+  function impUsual(rows, k) {
+    var pt = A.ctx.pat && A.ctx.pat[k]; if (!pt || pt.mode !== 'together' || pt.st !== null) return;
+    var cnt = {}, best = null;
+    rows.forEach(function (r) { Object.keys(r.start).forEach(function (dt) { var v = r.start[dt]; cnt[v] = (cnt[v] || 0) + 1; }); });
+    Object.keys(cnt).forEach(function (v) { v = +v; if (best === null || cnt[v] > cnt[best] || (cnt[v] === cnt[best] && v < best)) best = v; });
+    if (best === null) return;
+    rows.forEach(function (r) { Object.keys(r.set).forEach(function (dt) { if (r.set[dt] === '出' && typeof r.start[dt] !== 'number') r.start[dt] = best; }); });
+  }
   /** 読んだ表 → 送る形と、止める理由・気づき */
   function impCurrent() {
     var I = A.imp, ref = impSheet(); if (!ref || !I.dept) return null;
@@ -1734,6 +1767,7 @@
     if (asks) block.push('読み方の分からない字が ' + asks + ' 種類あります（上の「字の読み方」で選ぶ）');
     if (ip.dup.length) block.push('同じ人を2つの行に選んでいます（' + ip.dup.map(function (id) { return (staffOf(id) || {}).name || id; }).join('・') + '）');
     var rows = block.length ? null : MonthImport.toSave(ip);
+    if (rows) impUsual(rows, I.dept);
     if (rows) rows.forEach(function (r) { Object.keys(r.set).forEach(function (dt) { if (r.set[dt]) cnt[r.set[dt]]++; }); Object.keys(r.start).forEach(function (dt) { if (r.start[dt] < pw[0] || r.start[dt] >= pw[1]) out++; }); });
     if (rows && !rows.length) block.push('取り込む人がいません');
     var skip = ip.rows.filter(function (x) { return !x.pid && x.how === 'rule'; }).length;
@@ -1765,7 +1799,7 @@
     Array.prototype.slice.call(box.childNodes).forEach(function (n) { if (n !== keep) box.removeChild(n); });
     var put = function (x) { return keep && keep.parentNode === box ? box.insertBefore(x, keep) : box.appendChild(x); };
     var drop2 = function () { if (keep && keep.parentNode === box) box.removeChild(keep); keep = null; };
-    put(h('div', { class: 'mih' }, h('h3', { text: 'Excel の月の表を取り込む' }), h('span', { class: 'tip', text: '出勤・公休・有休を、月の表に入れます。ファイルは送りません（読んだ字だけ）。' + (A.S && A.S.store.demo ? '見本の店では、表の名前を覚えません（画面を閉じると忘れます）。' : '') }), h('button', { type: 'button', class: 'btn sm', text: '閉じる', onclick: closeImp })));
+    put(h('div', { class: 'mih' }, h('h3', null, 'Excel の月の表を取り込む ', info('出勤・公休・有休を、月の表に入れます。ファイルは送りません（読んだ字だけ）。' + (A.S && A.S.store.demo ? '見本の店では、表の名前を覚えません（画面を閉じると忘れます）。' : ''), '取り込み')), h('button', { type: 'button', class: 'btn sm', text: '閉じる', onclick: closeImp })));
     var inp = h('input', { type: 'file', id: 'impFile', accept: '.xlsx,.xlsm', multiple: true, class: 'vh', tabindex: '-1' });
     inp.addEventListener('change', function () { impAdd(this.files); this.value = ''; });
     var drop = h('label', { class: 'midrop', for: 'impFile', tabindex: '0', role: 'button' }, h('b', { text: '📄 ファイルを選ぶ' }), h('span', { text: 'ここへ落としてもよい・何枚でも（同じファイルは1回だけ）' }), inp);
@@ -2426,7 +2460,7 @@
     var box = $('needFig'); clear(box);
     var ts = A.ctx.tasks, reg = C.regTask(ts.filter(function (t) { return !t.off; })), pos = A.S.pos, st = A.ctx.store;
     var when = posWhen(pos);
-    box.appendChild(h('div', { class: 'nfh' }, h('h3', { class: 'sh3', text: 'レジの必要な人数' }), h('span', { class: 'auto', text: '自動（POS の客の数から）' }), when ? h('span', { class: 'posup', id: 'posUp', text: when }) : null, h('span', { class: 'nfn', text: 'この図は読むだけ。直すのは下の表です。' })));
+    box.appendChild(h('div', { class: 'nfh' }, h('h3', { class: 'sh3', text: 'レジの必要な人数' }), h('span', { class: 'auto', text: '自動（POS）' }), when ? h('span', { class: 'posup', id: 'posUp', text: when }) : null, info('数＝その15分にレジに立つ人数（開ける台）・濃いほど多い。枠の印＝下の表で足した分。この図は読むだけ（直すのは下の表）。', 'レジの必要な人数の図')));
     if (!reg) { box.appendChild(h('p', { class: 'empty', text: '「人と作業」で種類が「レジ」の作業を使うと、ここにレジの人数が出ます。' })); return; }
     if (!pos) box.appendChild(h('p', { class: 'empty', text: 'POS の客の数がまだ入っていません。いまは下の表で足した分だけが出ます。' }));
     var base = { store: st, tasks: ts, rules: [], pos: A.ctx.pos, P: A.ctx.P };
@@ -2456,11 +2490,11 @@
       td.title = C.DAYS[d] + ' ' + hm(st.open + k) + ' レジ ' + v + '人' + (ad > 0 ? '（自動 ' + (v - ad) + '＋足した ' + ad + '）' : '（自動）');
     });
     box.appendChild(h('div', { class: 'nfw' }, tbl));
-    box.appendChild(h('p', { class: 'nfl' }, '数＝その15分にレジに立つ人数（開ける台）・濃いほど多い。', h('span', { class: 'addk' }), added ? '＝下の表で足した分（' + added + 'コマ）' : '＝下の表で足した分（いまは無し）'));
+    box.appendChild(h('p', { class: 'nfl' }, h('span', { class: 'addk' }), '足した分 ' + (added ? added + 'コマ' : 'なし')));
   }
   function renderNeed() {
     var t0n = performance.now(), pos = A.S.pos;
-    $('needLead').textContent = pos ? 'レジの人数は、POS の客の数から自動で出します（待ちの目安を満たす台数）。' : 'POS の客の数がまだ入っていません。入ると、レジの人数は自動で出ます。';
+    setInfo($('needLead'), pos ? 'レジの人数は、POS の客の数から自動で出します（待ちの目安を満たす台数）。' : 'POS の客の数がまだ入っていません。入ると、レジの人数は自動で出ます。');
     var wrap = $('needWrap'); clear(wrap);
     var rows = C.clone(master('rules').data), ts = A.ctx.tasks;
     function save() { editMaster('rules', rows, 'needErr'); drawNeedFig(rows); }
@@ -2477,13 +2511,13 @@
       var cks = h('div', { class: 'cks' });
       C.DAYS.forEach(function (dn, d) { cks.appendChild(h('label', null, dn, h('input', { type: 'checkbox', checked: !!r.days[d], disabled: ro() || r.isNew, 'aria-label': dn + '曜', onchange: function () { r.days[d] = this.checked; save(); } }))); });
       var tm = function (k) { return txt(hm(r[k]), function (v, el) { var x = C.parseHm(v); if (x === null) { el.classList.add('bad'); $('needErr').textContent = '⚠ 時刻は 10:00 の形（15分きざみ）'; return; } el.classList.remove('bad'); r[k] = x; save(); }, { cls: 'tm', label: k === 's' ? '始め' : '終わり', disabled: r.isNew, max: 8 }); };
-      tb.appendChild(h('tr', { 'data-dept': r.isNew ? '' : isBlank ? r.task.slice(1) : deptOfT(taskOf(r.task)), class: r.isNew ? 'new' : (isPat ? 'patrow' : isReg ? 'regadd' : null) }, h('td', { class: 'stick' }, tsel, isPat ? h('div', { class: 'rn' }, h('span', { class: 'patnote', text: '型で出す部門: この行は数えない（仕事の型から）' })) : isReg ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: 'レジに足す（見守り・有人レジなど）' })) : isShare ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '兼務: 人は置かず、この時間はレジの余りで受ける' })) : isBlank ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '部門の合計の人数（持ち場は空欄の帯で置く）' })) : null), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
+      tb.appendChild(h('tr', { 'data-dept': r.isNew ? '' : isBlank ? r.task.slice(1) : deptOfT(taskOf(r.task)), class: r.isNew ? 'new' : (isPat ? 'patrow' : isReg ? 'regadd' : null) }, h('td', { class: 'stick' }, tsel, isPat ? h('div', { class: 'rn' }, h('span', { class: 'patnote', title: 'そろって始まる部門は、仕事の型から必要な人数を出します（この行は数えない）', text: '数えない（型から）' })) : isReg ? h('div', { class: 'rn' }, h('span', { class: 'regnote', title: '上の自動の分に足します（見守り・有人レジなど）', text: 'レジに足す' })) : isShare ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '兼務: 人は置かず、この時間はレジの余りで受ける' })) : isBlank ? h('div', { class: 'rn' }, h('span', { class: 'regnote', title: '部門の合計の人数（持ち場は空欄の帯で置く）', text: '部門の合計' })) : null), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
         h('td', null, numIn(r.n, function (v, el) { if (!(v >= 0 && v <= 20 && Math.round(v) === v)) { el.classList.add('bad'); $('needErr').textContent = '⚠ 人数は 0〜20'; return; } r.n = v; save(); }, { label: '人数', disabled: r.isNew })),
         h('td', null, r.isNew || ro() ? '' : h('button', { type: 'button', class: 'btn sm warn', text: '行を消す', onclick: function () { rows.splice(i, 1); save(); redraw(wrap, renderNeed); } }))));
     });
     lockRows(tb);
     var pats = A.ctx.org.depts.filter(function (dp) { return !dp.off && C.patOn(A.ctx, dp.id) && (!A.dept || dp.id === A.dept); }).map(function (dp) { return dp.name; });
-    if (pats.length) wrap.appendChild(h('p', { class: 'patlink' }, h('span', { text: pats.join('・') + 'は、仕事の型（午前に集中）から出します。' }), h('button', { type: 'button', class: 'btn sm', text: '仕事の型を開く', onclick: function () { showScreen('store'); goPart('card-pat'); } })));
+    if (pats.length) wrap.appendChild(h('p', { class: 'patlink' }, h('button', { type: 'button', class: 'btn sm', title: pats.join('・') + 'は、仕事の型（午前に集中）から出します', text: '仕事の型（' + pats.length + ' 部門）を開く', onclick: function () { showScreen('store'); goPart('card-pat'); } })));
     wrap.appendChild(h('table', { class: 'mt' }, headRow(['作業', '曜日', '始め', '終わり', '人数', '']), tb));
     drawNeedFig(rows);
     mark('必要な人数を開く', performance.now() - t0n);
@@ -2770,7 +2804,7 @@
     });
     var mrow = h('div', { class: 'r' }, h('span', { text: '役目' }));
     org.marks.forEach(function (m) { mrow.appendChild(h('label', null, h('input', { type: 'checkbox', checked: !m.off, disabled: odis, 'aria-label': m.name + 'を使う', onchange: function () { m.off = !this.checked; saveO(); } }), ' ' + m.name)); });
-    form.appendChild(h('div', { class: 'card', id: 'card-org' }, h('h3', { text: '部門と役目' }), odis && can('edit') ? h('p', { class: 'note', text: '部門と役目は店長が直します。' }) : null,
+    form.appendChild(h('div', { class: 'card', id: 'card-org' }, h('h3', null, '部門と役目', odis && can('edit') ? ' ' : null, odis && can('edit') ? info('部門と役目は店長が直します。', '部門と役目') : null),
       h('div', { class: 'tw ow' }, h('table', { class: 'mt' }, headRow(['部門', '使う', '責任者', '部門の時間', '休憩の時間（提案）']), otb)), mrow));
     form.appendChild(patCard());
     form.appendChild(h('div', { class: 'card', id: 'card-store' }, h('h3', { text: '営業時間・台' }),
@@ -2784,30 +2818,32 @@
       (function () {
         var X = pr.regExtra || C.DEFAULT_PARAMS.regExtra;
         function setX(k, v, el) { if (!(Math.round(v) === v && (k === 'add' ? v >= 0 && v <= 3 : v >= 1 && v <= 10))) { el.classList.add('bad'); $('storeErr').textContent = k === 'add' ? '⚠ 余分は 0〜3 人' : '⚠ 必要は 1〜10 人'; return; } pr.regExtra = { add: X.add, from: X.from }; pr.regExtra[k] = v; X = pr.regExtra; saveP(); }
-        return h('div', { class: 'r', id: 'regExtra' }, h('span', { text: 'レジの余分（提案）' }), '必要が', numIn(X.from, function (v, el) { setX('from', v, el); }, { label: 'レジの必要が何人以上の時間に' }), '人以上の時間は', numIn(X.add, function (v, el) { setX('add', v, el); }, { label: '多く置く人数' }), '人多く置く',
-          h('p', { class: 'note', text: '余った人は応援（サービスカウンター・品出し・前出し）へ。推奨＝2人以上で1人。' }));
+        return h('div', { class: 'r', id: 'regExtra' }, h('span', { text: 'レジの余分（提案）' }), '必要が', numIn(X.from, function (v, el) { setX('from', v, el); }, { label: 'レジの必要が何人以上の時間に' }), '人以上の時間は', numIn(X.add, function (v, el) { setX('add', v, el); }, { label: '多く置く人数' }), '人多く置く', info('余った人は応援（サービスカウンター・品出し・前出し）へ。推奨＝2人以上で1人。', 'レジの余分'));
       })(),
       pr.brk.map(function (b, i) { return h('div', { class: 'r' }, h('span', { text: '休憩の決まり ' + (i + 1) }), '拘束が', numIn(b.over, function (v) { b.over = v; saveP(); }, { label: '拘束の時間' }), '時間を超えたら', numIn(b.min, function (v) { b.min = v; saveP(); }, { label: '休憩の分' }), '分'); })));
-    form.appendChild(h('div', { class: 'card', id: 'card-contract' }, h('h3', { text: '区分ごとの契約の既定' }), h('p', { class: 'note', text: '人ごとに空けた所は、ここを使う。置くときと提案は、この長さで置く。' }),
+    form.appendChild(h('div', { class: 'card', id: 'card-contract' }, h('h3', null, '区分ごとの契約の既定 ', info('人ごとに空けた所は、ここを使う。置くときと提案は、この長さで置く。', '契約の既定')),
       C.CLS.map(function (c) { var x = pr.contract[c] || (pr.contract[c] = C.clone(C.clsVal(pr.contract, c) || { day: 8, week: 40, days: 5 })); return h('div', { class: 'r' }, h('span', { text: c }), '1日', numIn(x.day, function (v) { x.day = v; saveP(); }, { label: c + ' 1日（時間）' }), '時間・週', numIn(x.week, function (v) { x.week = v; saveP(); }, { label: c + ' 週（時間）' }), '時間・', numIn(x.days, function (v) { x.days = v; saveP(); }, { label: c + ' 日数' }), '日'); })));
     if (can('money')) {
       var wg = master('wages').data ? C.clone(master('wages').data) : { '社員': 0, '嘱託': 0, 'パート': 0, 'アルバイト': 0 };
-      form.appendChild(h('div', { class: 'card', id: 'card-wages' }, h('h3', { text: '時給（区分の平均）' }), h('p', { class: 'note', text: can('wages') ? '人件費の目安に使う。レジチーフには見せない。' : '見るだけ（直すのは店長と管理者）。' }),
+      form.appendChild(h('div', { class: 'card', id: 'card-wages' }, h('h3', null, '時給（区分の平均） ', info(can('wages') ? '人件費の目安に使う。レジチーフには見せない。' : '見るだけ（直すのは店長と管理者）。', '時給')),
         C.CLS.map(function (c) { return h('div', { class: 'r' }, h('span', { text: c }), numIn(wg[c], function (v) { wg[c] = v; editMaster('wages', wg, 'storeErr'); }, { label: c + 'の時給', disabled: !can('wages'), ph: c === '嘱託' ? '社員と同じ' : '' }), '円'); })));
     }
     box.appendChild(form);
   }
-  // ---- 仕事の型（0.2.5・生鮮・日配・グロ）: 部門ごとに「開店前〜11時・11〜15時・15時〜」に作る割合。必要な人数と提案はここから（客の波でなく）
-  var PAT_QUIET = ['office', 'net'];
+  // ---- 出勤の置き方と仕事の型（0.2.6）: 部門ごとに 客の波（レジ）・そろって始まる（生鮮・日配・グロ）・決まった時間（事務所など）。
+  //   そろって始まる部門は、部門の始まりの時刻に全員・帰りは契約の長さ。必要な人数は型（3つの時間に作る割合）から。作る量が下がった後の多い分は「手伝い」
+  var MODE_HELP = '客の波＝客の数に合わせて自由に組む（レジ）。そろって始まる＝部門の始まりの時刻に全員が始まり、帰りは契約の長さ。作る量が下がった後の多い分は「手伝い」（色は元の持ち場）。決まった時間＝入れる時間のまま、提案で動かさない（事務所・店長など）。';
+  var PAT_HELP = '型＝3つの時間に作る割合（%）。必要な人数はここから出します（閉店の 2 時間前からは作らない）。はじめの数字はたたき台です。';
+  var START_SRC = { own: '店で決めた', month: '月の表でいちばん多い時刻', draft: 'たたき台' };
   function patCard() {
     var rows = C.clone((master('pat') && master('pat').data) || []), org = A.ctx.org, cur = C.patOf(rows, org);
     var tb = h('tbody'), err = 'storeErr';
-    function own(k) { for (var i = 0; i < rows.length; i++) if (rows[i].dept === k) return rows[i]; var x = C.clone(cur[k]); delete x.own; x.id = k; rows.push(x); return x; }
+    function own(k) { for (var i = 0; i < rows.length; i++) if (rows[i].dept === k) return rows[i]; var x = C.clone(cur[k]); delete x.own; delete x.on; x.id = k; rows.push(x); return x; }
     function sumOf(q) { return q.p[0] + q.p[1] + q.p[2]; }
     function save() {
       var bad = '';
-      rows.forEach(function (x) { x.parts.forEach(function (q) { if (!bad && sumOf(q) !== 100) bad = deptName(x.dept) + (q.n ? ' ' + q.n : '') + ': 3 つの時間の計を 100% に（いま ' + sumOf(q) + '%）'; }); });
-      if (bad) { $(err).textContent = '⚠ ' + bad; return; }
+      rows.forEach(function (x) { if (x.mode !== 'together') return; x.parts.forEach(function (q) { if (!bad && sumOf(q) !== 100) bad = deptName(x.dept) + (q.n ? ' ' + q.n : '') + ': 3 つの時間の計を 100% に（いま ' + sumOf(q) + '%）'; }); });
+      if (bad) { $(err).textContent = '⚠ ' + bad; setSave('ng', '⚠ 保存していない（割合の計が 100% でない）'); return; }
       if (editMaster('pat', rows, err)) rows.forEach(function (x) { ownCell(x.dept); });
     }
     function revertBtn(k) { return h('button', { type: 'button', class: 'btn sm', text: 'たたき台に戻す', onclick: function () { rows = rows.filter(function (r) { return r.dept !== k; }); editMaster('pat', rows, err); redrawPat(); } }); }
@@ -2819,44 +2855,54 @@
       q.p.forEach(function (v, j) { b.appendChild(h('i', { class: 'b' + j, style: { width: Math.max(0, Math.min(100, v)) + '%' } })); });
       return b;
     }
+    function modeSel(d, x) {
+      if (d.id === 'reg') return h('span', { class: 'mode wave', title: MODE_HELP, text: C.MODE_NAME.wave });
+      return h('select', { class: 'mode ' + x.mode, 'aria-label': d.name + 'の出勤の置き方', title: MODE_HELP, disabled: ro(), onchange: function () { own(d.id).mode = this.value; save(); redrawPat(); } },
+        C.MODES.map(function (m) { return h('option', { value: m, text: C.MODE_NAME[m], selected: x.mode === m }); }));
+    }
+    function startIn(d, x) {
+      var so = C.patStartOf(A.ctx, d.id);
+      return txt(x.st === null || x.st === undefined ? '' : hm(x.st), function (v, el) {
+        v = v.trim(); var t = v ? C.parseHm(v) : null;
+        if (v && t === null) { el.classList.add('bad'); $(err).textContent = '⚠ 時刻は 7:00 の形（15分きざみ）・空ける＝' + START_SRC.month + 'かたたき台'; return; }
+        el.classList.remove('bad'); $(err).textContent = ''; own(d.id).st = t; save();
+      }, { cls: 'tm', label: d.name + 'の始まり（いま ' + hm(so.s) + '・' + START_SRC[so.src] + '）', max: 5, ph: hm(so.s) });
+    }
     org.depts.forEach(function (d) {
-      if (d.id === 'reg' || d.off || !cur[d.id] || (PAT_QUIET.indexOf(d.id) >= 0 && !cur[d.id].own)) return;   // 事務所・ネットは作る部門でない（店で型を作ったときだけ出す）
-      var x = cur[d.id], k = d.id, dis = ro() || !x.on;
-      x.parts.forEach(function (q, pi) {
+      if (d.off || !cur[d.id]) return;
+      var x = cur[d.id], k = d.id, tog = x.mode === 'together', dis = ro() || !tog;
+      (tog ? x.parts : [x.parts[0]]).forEach(function (q, pi) {
         var first = pi === 0, sumEl = h('span', { class: 'patsum' });
-        function showSum() { var s = sumOf(q); sumEl.textContent = s === 100 ? '' : '計 ' + s + '%'; tr.classList.toggle('patbad', s !== 100); }
+        function showSum() { var s = sumOf(q); sumEl.textContent = !tog || s === 100 ? '' : '計 ' + s + '% → 100%'; tr.classList.toggle('patbad', tog && s !== 100); }
         var cells = [h('th', { class: 'stick', scope: 'row' }, first ? [h('span', { class: 'sw', style: { background: d.color } }), d.name] : h('span', { class: 'note', text: d.name }))];
-        cells.push(h('td', null, first ? h('label', null, h('input', { type: 'checkbox', checked: !!x.on, disabled: ro(), 'aria-label': d.name + 'を型で出す', onchange: function () { own(k).on = this.checked; save(); redrawPat(); } }), ' 型で出す') : ''));
-        cells.push(h('td', null, txt(q.n, function (v) { own(k).parts[pi].n = v.trim(); q.n = v.trim(); save(); }, { cls: 'pn', label: d.name + 'の型の名前', max: 8, disabled: dis, ph: 'なし' })));
-        [0, 1, 2].forEach(function (j) {
-          cells.push(h('td', { class: 'nw psh' }, numIn(q.p[j], function (v, el) {
-            if (!(v !== null && v >= 0 && v <= 100 && Math.round(v) === v)) { el.classList.add('bad'); $(err).textContent = '⚠ 割合は 0〜100 の整数（%）'; return; }
-            q.p[j] = v; own(k).parts[pi].p[j] = v; showSum(); var bb = tr.querySelector('.patbar'); if (bb) bb.parentNode.replaceChild(bar(q), bb); save();
-          }, { label: d.name + (q.n ? ' ' + q.n : '') + ' ' + C.PAT_BANDS[j] + '（%）', disabled: dis }), '%'));
-        });
-        cells.push(h('td', { class: 'nw' }, bar(q), sumEl));
-        cells.push(h('td', { class: 'nw' }, x.parts.length < 2 ? (first && !dis ? h('button', { type: 'button', class: 'btn sm', text: '2つに分ける', title: '米飯とおかずのように、部門の中で形が違うとき', onclick: function () { var o = own(k); o.parts = [o.parts[0], { n: '', p: o.parts[0].p.slice(), w: 50 }]; o.parts[0].w = 50; save(); redrawPat(); } }) : h('span', { class: 'note', text: '100%' }))
-          : [numIn(q.w, function (v, el) {
-            if (!(v !== null && v >= 1 && v <= 99 && Math.round(v) === v)) { el.classList.add('bad'); $(err).textContent = '⚠ 人時のうちの割合は 1〜99 の整数（%）'; return; }
-            var o = own(k); o.parts[pi].w = v; o.parts[1 - pi].w = 100 - v; save(); redrawPat();
-          }, { label: d.name + (q.n ? ' ' + q.n : '') + 'の人時のうち（%）', disabled: dis }), '%', !first && !dis ? h('button', { type: 'button', class: 'btn sm', text: 'まとめる', title: '1つの型に戻す（上の行の割合）', onclick: function () { var o = own(k); o.parts = [o.parts[0]]; o.parts[0].w = 100; save(); redrawPat(); } }) : null]));
-        if (first) {
-          var aft = h('select', { 'aria-label': d.name + 'の午後の作り足し', disabled: dis, onchange: function () { own(k).aft = this.value; save(); } },
-            h('option', { value: 'cont', text: '早番が続ける', selected: x.aft !== 'late' }), h('option', { value: 'late', text: '遅番が来る', selected: x.aft === 'late' }));
-          var cl = h('select', { 'aria-label': d.name + 'の閉店前', disabled: dis, onchange: function () { own(k).close = this.value; save(); } },
-            h('option', { value: 'one', text: '1人が残る', selected: x.close !== 'none' }), h('option', { value: 'none', text: '夕方で終わる', selected: x.close === 'none' }));
-          cells.push(h('td', null, aft), h('td', null, cl));
-          cells.push(h('td', null, x.own && !ro() ? revertBtn(k) : h('span', { class: 'note', text: x.own ? '店で直した' : 'たたき台' })));
-        } else cells.push(h('td'), h('td'), h('td'));
-        var tr = h('tr', { 'data-dept': k, class: x.on ? null : 'offrow' }, cells);
+        cells.push(h('td', null, first ? modeSel(d, x) : ''));
+        if (first && tog) { var si = startIn(d, x), so = C.patStartOf(A.ctx, k); si.title = '空ける＝' + START_SRC.month + '（無ければたたき台）。いま ' + hm(so.s) + '（' + START_SRC[so.src] + '）'; cells.push(h('td', { class: 'nw' }, si)); }
+        else cells.push(h('td'));
+        if (!tog) { cells.push(h('td', { colspan: '6', class: 'patoff' })); }
+        else {
+          cells.push(h('td', null, txt(q.n, function (v) { own(k).parts[pi].n = v.trim(); q.n = v.trim(); save(); }, { cls: 'pn', label: d.name + 'の型の名前', max: 8, disabled: dis, ph: 'なし' })));
+          [0, 1, 2].forEach(function (j) {
+            cells.push(h('td', { class: 'nw psh' }, numIn(q.p[j], function (v, el) {
+              if (!(v !== null && v >= 0 && v <= 100 && Math.round(v) === v)) { el.classList.add('bad'); $(err).textContent = '⚠ 割合は 0〜100 の整数（%）'; return; }
+              q.p[j] = v; own(k).parts[pi].p[j] = v; showSum(); var bb = tr.querySelector('.patbar'); if (bb) bb.parentNode.replaceChild(bar(q), bb); save();
+            }, { label: d.name + (q.n ? ' ' + q.n : '') + ' ' + C.PAT_BANDS[j] + '（%）', disabled: dis }), '%'));
+          });
+          cells.push(h('td', { class: 'nw' }, bar(q), sumEl));
+          cells.push(h('td', { class: 'nw' }, x.parts.length < 2 ? (first && !dis ? h('button', { type: 'button', class: 'btn sm', text: '2つに分ける', title: '米飯とおかずのように、部門の中で形が違うとき', onclick: function () { var o = own(k); o.parts = [o.parts[0], { n: '', p: o.parts[0].p.slice(), w: 50 }]; o.parts[0].w = 50; save(); redrawPat(); } }) : '')
+            : [numIn(q.w, function (v, el) {
+              if (!(v !== null && v >= 1 && v <= 99 && Math.round(v) === v)) { el.classList.add('bad'); $(err).textContent = '⚠ 人時のうちの割合は 1〜99 の整数（%）'; return; }
+              var o = own(k); o.parts[pi].w = v; o.parts[1 - pi].w = 100 - v; save(); redrawPat();
+            }, { label: d.name + (q.n ? ' ' + q.n : '') + 'の人時のうち（%）', disabled: dis }), '%', !first && !dis ? h('button', { type: 'button', class: 'btn sm', text: 'まとめる', title: '1つの型に戻す（上の行の割合）', onclick: function () { var o = own(k); o.parts = [o.parts[0]]; o.parts[0].w = 100; save(); redrawPat(); } }) : null]));
+        }
+        cells.push(first && k !== 'reg' ? h('td', null, x.own && !ro() ? revertBtn(k) : h('span', { class: 'note', text: x.own ? '店で直した' : 'たたき台' })) : h('td'));
+        var tr = h('tr', { 'data-dept': k, class: tog ? null : 'offrow' }, cells);
         showSum();
         tb.appendChild(tr);
       });
     });
     lockRows(tb, true);
-    return h('div', { class: 'card', id: 'card-pat' }, h('h3', { text: '仕事の型（生鮮・品出し）' }),
-      h('p', { class: 'note', text: '型で出す部門は、必要な人数と提案をここから出します。契約の時間に全員が始め、閉店の 2 時間前からは作りません。はじめの数字はたたき台です。' }),
-      h('div', { class: 'tw ow' }, h('table', { class: 'mt pat' }, headRow(['部門', '型で出す', '型', C.PAT_BANDS[0], C.PAT_BANDS[1], C.PAT_BANDS[2], '形（朝→夕）', '人時のうち', '午後の作り足し', '閉店前', '']), tb)));
+    return h('div', { class: 'card', id: 'card-pat' }, h('h3', null, '出勤の置き方と仕事の型 ', info(MODE_HELP + ' ' + PAT_HELP, '出勤の置き方と仕事の型')),
+      h('div', { class: 'tw ow' }, h('table', { class: 'mt pat' }, headRow(['部門', '置き方', '始まり', '型', C.PAT_BANDS[0], C.PAT_BANDS[1], C.PAT_BANDS[2], '形（朝→夕）', '人時のうち', '']), tb)));
   }
   // ---- 5 記録
   async function renderLog() {

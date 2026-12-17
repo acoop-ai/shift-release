@@ -8,7 +8,7 @@
 <title>【ヒトトキ】業務シフト管理</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="mitsubachi.css?v=0.4.1">
-<link rel="stylesheet" href="styles.css?v=0.2.5">
+<link rel="stylesheet" href="styles.css?v=0.2.6">
 </head>
 <body>
 <header class="top" id="top">
@@ -38,8 +38,7 @@
     <h2 id="partsH">この画面の中</h2>
     <div class="parts" id="parts"></div>
     <div class="palette" id="palette" hidden>
-      <h2>作業の札</h2>
-      <p class="tip">帯の上へ持っていって離す＝そこから1時間を塗る。押して選んでから帯をなぞる＝なぞった所を塗る。</p>
+      <h2>作業の札 <button type="button" class="info" id="palInfo" aria-label="作業の札の使い方（押すと開く）" aria-expanded="false" title="帯の上へ持っていって離す＝そこから1時間を塗る。押して選んでから帯をなぞる＝なぞった所を塗る。" data-info="帯の上へ持っていって離す＝そこから1時間を塗る。押して選んでから帯をなぞる＝なぞった所を塗る。">ⓘ</button></h2>
       <div class="chips" id="chips"></div>
     </div>
     <div class="mbpick" id="mbPick"></div>
@@ -53,7 +52,7 @@
       <div id="accounts"></div>
       <p class="err" id="loginErr" role="alert"></p>
     </section>
-    <div class="demobar" id="demoBar" hidden role="note"><b>見本の店（架空）</b><span>会社の人みんなが見て、直せる店です。本物の名前・数は入れないでください。</span><button type="button" class="btn sm" id="demoReset" hidden>見本を元に戻す</button></div>
+    <div class="demobar" id="demoBar" hidden role="note"><b>見本の店（架空）</b><span>本物の名前・数は入れない</span><button type="button" class="btn sm" id="demoReset" hidden>見本を元に戻す</button></div>
 
     <!-- 1 シフトを作る -->
     <section class="scr" id="scr-shift" hidden aria-labelledby="h-shift">
@@ -110,8 +109,8 @@
           </div>
           <label class="fld"><span>人</span><select id="monWho" aria-label="人"></select></label>
           <button type="button" class="btn sm" id="monImpBtn" hidden>Excel の月の表を取り込む</button>
+          <button type="button" class="info" id="monLead" aria-label="月の表の使い方（押すと開く）" aria-expanded="false" hidden>ⓘ</button>
         </div>
-        <p class="tip" id="monLead"></p>
       </div>
       <div class="mimp" id="monImp" hidden></div>
       <div class="tw mtw" id="monWrap"></div>
@@ -124,9 +123,8 @@
         <div class="brow">
           <label class="fld dfld" hidden><span>部門</span><select class="deptsel" aria-label="部門"></select></label>
           <div class="days" id="postDays" role="tablist" aria-label="曜日"></div>
-          <div class="acts"><button type="button" class="btn" id="postPrint">印刷（A4 横）</button></div>
+          <div class="acts"><button type="button" class="btn" id="postPrint">印刷（A4 横）</button><button type="button" class="info" id="postLead" aria-label="持ち場の表の使い方（押すと開く）" aria-expanded="false" title="人の札を、持ち場と時間のますへ持っていって離す＝そこから30分をその持ち場にする（札を押して選んでから、ますを押しても同じ）。" data-info="人の札を、持ち場と時間のますへ持っていって離す＝そこから30分をその持ち場にする（札を押して選んでから、ますを押しても同じ）。">ⓘ</button></div>
         </div>
-        <p class="tip" id="postLead">人の札を、持ち場と時間のますへ持っていって離す＝そこから30分をその持ち場にする（札を押して選んでから、ますを押しても同じ）。</p>
         <div class="pchips" id="postChips"></div>
       </div>
       <div class="tw ptw" id="postWrap"></div>
@@ -134,12 +132,10 @@
 
     <!-- 4 必要な人数（作業ごと） -->
     <section class="scr" id="scr-need" hidden aria-labelledby="h-need">
-      <h2 id="h-need" class="sh">必要な人数（作業ごと）</h2>
+      <h2 id="h-need" class="sh">必要な人数 <button type="button" class="info" id="needLead" aria-label="必要な人数の出し方（押すと開く）" aria-expanded="false" hidden>ⓘ</button></h2>
       <div class="dline"><label class="fld dfld" hidden><span>部門</span><select class="deptsel" aria-label="部門"></select></label></div>
-      <p class="lead" id="needLead"></p>
       <div class="nfig" id="needFig"></div>
-      <h3 class="sh3" id="h-needAdd">POS で出ない作業の人数（自動の分に足す）</h3>
-      <p class="lead" id="needAddLead">サービスカウンター・品出しなどの人数は、ここで決めます。レジを選んだ行は、上の自動の分に足します（見守り・有人レジなど）。</p>
+      <h3 class="sh3" id="h-needAdd">POS で出ない作業の人数 <button type="button" class="info" id="needAddLead" aria-label="足す人数（押すと開く）" aria-expanded="false" title="サービスカウンター・品出しなどの人数は、ここで決めます。レジを選んだ行は、上の自動の分に足します（見守り・有人レジなど）。" data-info="サービスカウンター・品出しなどの人数は、ここで決めます。レジを選んだ行は、上の自動の分に足します（見守り・有人レジなど）。">ⓘ</button></h3>
       <div class="tw" id="needWrap"></div>
       <p class="err" id="needErr" role="alert"></p>
     </section>
@@ -148,12 +144,10 @@
     <section class="scr" id="scr-staff" hidden aria-labelledby="h-staff">
       <h2 id="h-staff" class="sh">人と作業</h2>
       <div class="dline"><label class="fld dfld" hidden><span>部門</span><select class="deptsel" aria-label="部門"></select></label></div>
-      <h3 id="sec-tasks">作業</h3>
-      <p class="lead">作業の名前・色・種類。やめるときは「使う」を外す（前の週の帯が残るため、消さない）。</p>
+      <h3 id="sec-tasks">作業 <button type="button" class="info" id="taskInfo" aria-label="作業の表（押すと開く）" aria-expanded="false" title="作業の名前・色・種類。やめるときは「使う」を外す（前の週の帯が残るため、消さない）。" data-info="作業の名前・色・種類。やめるときは「使う」を外す（前の週の帯が残るため、消さない）。">ⓘ</button></h3>
       <div class="tw" id="taskWrap"></div>
       <p class="err" id="taskErr" role="alert"></p>
-      <h3 id="sec-people">人</h3>
-      <p class="lead">曜日の欄を押すと、入れる時間を一覧から選べる（平日・全部の日へも一度に）。区分を選ぶと契約は区分の決まりの数（灰色）。「写す」で似た人を足す・Excel の行は新しい人の名前の欄へ貼る。</p>
+      <h3 id="sec-people">人 <button type="button" class="info" id="peopleInfo" aria-label="人の表（押すと開く）" aria-expanded="false" title="曜日の欄を押すと、入れる時間を一覧から選べる（平日・全部の日へも一度に）。区分を選ぶと契約は区分の決まりの数（灰色）。「写す」で似た人を足す・Excel の行は新しい人の名前の欄へ貼る。" data-info="曜日の欄を押すと、入れる時間を一覧から選べる（平日・全部の日へも一度に）。区分を選ぶと契約は区分の決まりの数（灰色）。「写す」で似た人を足す・Excel の行は新しい人の名前の欄へ貼る。">ⓘ</button></h3>
       <div class="tw" id="staffWrap"></div>
       <p class="note" id="staffNote" role="status" hidden></p>
       <p class="err" id="staffErr" role="alert"></p>
@@ -168,7 +162,7 @@
 
     <!-- 7 記録 -->
     <section class="scr" id="scr-log" hidden aria-labelledby="h-log">
-      <h2 id="h-log" class="sh">記録（だれが・いつ・何を直したか）</h2>
+      <h2 id="h-log" class="sh">記録 <button type="button" class="info" id="logInfo" aria-label="記録（押すと開く）" aria-expanded="false" title="だれが・いつ・何を直したか。新しい順。" data-info="だれが・いつ・何を直したか。新しい順。">ⓘ</button></h2>
       <div class="tw" id="logWrap"></div>
     </section>
   </main>
