@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.2.3）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.2.4）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.2.3';
+  var VERSION = 'shift-core-0.2.4';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -590,6 +590,7 @@
   function propose(ctx, plan, idOf, opts) {
     var P = ctx.P, st = ctx.store, R = dayRange(ctx), t0 = R.t0, t1 = R.t0 + R.n, n = R.n;
     var only = opts && opts.only ? opts.only : null, dmP = deptMap(ctx.org), tdP = taskDept(ctx.tasks), smP = staffMap(ctx.staff);
+    var offs = opts && opts.off ? opts.off : null;       // 月の表の公休・有休（[7]{ 人の番号: 字 }）
     var dOnly = opts && opts.dept ? opts.dept : null;   // 部門の表で提案: その部門の帯だけを置き直す（同じ人のほかの部門の帯は残す・その日は置かない）
     var tasks = (ctx.tasks || []).filter(function (t) { return !t.off; });
     var tids = tasks.map(function (t) { return t.id; });
@@ -612,7 +613,7 @@
     });
     var seq = 0;
     function windows(p, d) {
-      var a = availOf(p, d); if (!a || used[p.id][d]) return null;
+      var a = availOf(p, d); if (!a || used[p.id][d] || (offs && offs[d] && offs[d][p.id])) return null;   // 月の表の公休・有休の日は置かない
       // 帯を置く幅＝その人が出る部門の時間（レジは営業時間・ほかの部門は 7:00 からなど）の中
       var s0 = 96, e0 = 0;
       deptsOf(p, tdP).forEach(function (k) { var sp = deptSpan(dmP[k], st); s0 = Math.min(s0, sp[0]); e0 = Math.max(e0, sp[1]); });
@@ -1109,6 +1110,113 @@
   }
   /** その月の日が入る週（月曜）の並び（4〜6 週） */
   function monthWeeks(month) { var seen = {}, out = []; monthDates(month).forEach(function (x) { if (!seen[x.week]) { seen[x.week] = 1; out.push(x.week); } }); return out; }
+  // ================================================================ 月の表（出勤・公休・有休。0.2.4）
+  //   月の表の1行＝店×月×部門×人。中身＝{ 'YYYY-MM-DD': '出' | '公休' | '有休' }（無い日＝決めていない）。
+  //   出＝その部門の帯が無ければ、持ち場が空欄の帯（出勤の帯）を置く。公休・有休・消す＝月の表から置いた帯（まだ持ち場を塗っていない物）だけを外す。
+  //   手で置いた帯・持ち場を塗った帯には触らない（公休なのに帯がある日は kept に出す）。
+  var PLAN_V = ['出', '公休', '有休'];
+  var PLAN_OFF = { '公休': true, '有休': true };
+  function isPlanV(v) { return PLAN_V.indexOf(v) >= 0; }
+  /** 月の表から置く帯の番号（同じ日・人・部門なら同じ番号＝何回置いても1本） */
+  function planBarId(date, pid, dept) { return 'mp' + hashId(date + '|' + pid + '|' + dept); }
+  /** 月の表から置いて、まだ持ち場を塗っていない帯か */
+  function isPlanBar(b) { return !!b && typeof b.id === 'string' && b.id.slice(0, 2) === 'mp' && !b.g && (b.segs || []).every(function (g) { return g.t === ''; }); }
+  /**
+   * 出勤の帯（持ち場は空欄・部門 dept）。始まり start（15 分の数）が無ければ、その曜日の入れる時間の始まり（無ければ部門の時間の始まり）。
+   * 長さ＝契約の実働＋休憩。部門の時間（と入れる時間）に収める。休憩は部門の休憩の時間に入れば、その中のまん中
+   */
+  /** 帯を置ける幅（窓口の帯の確かめと同じ: 営業の前後と、部門の時間を全部含む） */
+  function planWin(ctx) { var R = dayRange(ctx), mg = num(ctx.P.margin, 4); return [Math.max(0, Math.min(ctx.store.open - mg, R.t0)), Math.min(96, Math.max(ctx.store.close + mg, R.t0 + R.n))]; }
+  function planBar(p, d, date, dept, ctx, start) {
+    var P = ctx.P, dp = deptMap(ctx.org)[dept], sp = deptSpan(dp, ctx.store), a = availOf(p, d), c = contractOf(p, P), s, e;
+    if (isInt(start)) {
+      // 表に時刻（「10」＝10 時）: その時刻から契約の長さ（PO 2026-12-17）。始まりは動かさない・置ける幅（営業の前後と部門の時間）の外だけ切る
+      var w = planWin(ctx);
+      s = Math.max(w[0], Math.min(start, w[1] - 1));
+      e = Math.min(w[1], s + lenForWork(c.daySlots, P));
+    } else {
+      // 空欄＝いつもの時間: 入れる時間（無ければ部門の時間）の始まりから契約の長さ
+      var lo = sp[0], hi = sp[1];
+      if (a && a[1] - a[0] >= 1 && Math.max(lo, a[0]) < Math.min(hi, a[1])) { lo = Math.max(lo, a[0]); hi = Math.min(hi, a[1]); }
+      var L = Math.min(lenForWork(c.daySlots, P), hi - lo);
+      if (L < 1) return null;
+      s = lo; e = Math.min(hi, s + L);
+    }
+    if (e - s < 1) return null;
+    var bar = fixBreak({ id: planBarId(date, p.id, dept), st: p.id, s: s, e: e, b: -1, bl: 0, segs: [{ s: s, e: e, t: '' }], fix: true, d: dept }, P);
+    var bw = brkWin(bar, bar.bl, dp);
+    if (bw) bar.b = Math.floor((bw[0] + bw[1]) / 2);
+    return bar;
+  }
+  /**
+   * 月の表の1日（人 p・部門 dept・字 v）を、その日の帯に当てる（写しを返す）。
+   * 返す: { bars, added: 0|1, removed: 数, kept: 公休・有休・消すなのに残した帯の数 }
+   */
+  function planDay(bars, p, dept, v, date, d, ctx, start) {
+    var td = taskDept(ctx.tasks), out = [], removed = 0, kept = 0, has = false;
+    (bars || []).forEach(function (b) {
+      var mine = b.st === p.id && !b.g && barDept(b, p, td) === dept;
+      if (mine && v !== '出') { if (isPlanBar(b)) { removed++; return; } kept++; }
+      if (mine) has = true;
+      out.push(clone(b));
+    });
+    var added = 0;
+    if (v === '出' && !has) {
+      var nb = planBar(p, d, date, dept, ctx, start);
+      // ほかの部門の帯と重なるなら置かない（同じ人は同じ時間に2つの部門に出ない）
+      if (nb && !out.some(function (o) { return o.st === p.id && o.s < nb.e && nb.s < o.e; })) { out.push(nb); added = 1; }
+    }
+    if (added) out.sort(function (x, y) { return x.s - y.s || (x.st < y.st ? -1 : 1); });
+    return { bars: out, added: added, removed: removed, kept: kept };
+  }
+  /** 週の公休・有休: 月の表の行 [{ pid, days }] → [7]{ 人の番号: '公休' | '有休' } */
+  function planOffs(rows, week) {
+    var out = [{}, {}, {}, {}, {}, {}, {}];
+    (rows || []).forEach(function (r) { for (var d = 0; d < 7; d++) { var v = r.days && r.days[addDays(week, d)]; if (PLAN_OFF[v]) out[d][r.pid] = v; } });
+    return out;
+  }
+  /**
+   * 窓口で確かめる: 月の表に書く行 [{ pid, set: { 日: 字 | '' }, start: { 日: 15 分の数 } }]（部門 dept・月 month）。
+   * 人＝この店の人でその部門に出る人・日＝その月の日・字＝出／公休／有休／''（消す）・始まり＝部門の時間の中。返す { ok, rows | msg }
+   */
+  function checkPlan(rows, month, dept, ctx) {
+    var bad = function (m) { return { ok: false, msg: m }; };
+    if (!isMonth(month)) return bad('月の形が違います');
+    var dm = deptMap(ctx.org), dp = dm[dept];
+    if (!dp || dp.off) return bad('部門が違います');
+    if (!Array.isArray(rows) || !rows.length || rows.length > 120) return bad('月の表の行の形が違います（1〜120 行）');
+    var map = staffMap(ctx.staff), td = taskDept(ctx.tasks), days = {}, sp = deptSpan(dp, ctx.store), seen = {}, out = [];
+    monthDates(month).forEach(function (x) { days[x.date] = true; });
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || typeof r !== 'object' || typeof r.pid !== 'string' || has(seen, r.pid)) return bad('月の表の行の形が違います');
+      seen[r.pid] = true;
+      var p = map[r.pid];
+      if (!p || p.off) return bad('この店の人ではありません');
+      if (deptsOf(p, td).indexOf(dept) < 0) return bad(p.name + 'さんは' + dp.name + 'に出ない人です（人と持ち場で、出る部門に入れます）');
+      if (!r.set || typeof r.set !== 'object' || Array.isArray(r.set)) return bad('月の表の行の形が違います');
+      var set = {}, ks = Object.keys(r.set);
+      if (!ks.length || ks.length > 31) return bad('月の表の行の形が違います');
+      for (var j = 0; j < ks.length; j++) {
+        var v = r.set[ks[j]];
+        if (!has(days, ks[j]) || (v !== '' && !isPlanV(v))) return bad('月の表の日か字が違います（出・公休・有休）');
+        set[ks[j]] = v;
+      }
+      var start = {};
+      if (r.start !== undefined && r.start !== null) {
+        if (typeof r.start !== 'object' || Array.isArray(r.start)) return bad('始まりの形が違います');
+        var ss = Object.keys(r.start);
+        for (var k = 0; k < ss.length; k++) {
+          var t = r.start[ss[k]];
+          if (set[ss[k]] !== '出' || !isInt(t) || t < sp[0] || t >= sp[1]) return bad('始まりの時刻が部門の時間の外です');
+          start[ss[k]] = t;
+        }
+      }
+      out.push({ pid: r.pid, set: set, start: start });
+    }
+    return { ok: true, rows: out };
+  }
+
   /**
    * 1人の1日の帯 → { s, e, work, brk: [{ s, e }], parts: [{ t, no, s, e, d }]（持ち場ごと・続く物は1つに）} か null（入っていない日）。
    * dOf（帯 → 部門）を渡すと、塗り分けに帯の部門 d が付く（持ち場が空欄の帯・ほかの部門の帯の見分け）。only（部門）を渡すと、その部門の帯だけ
@@ -1141,6 +1249,7 @@
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
+    PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
     isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.ShiftCore;

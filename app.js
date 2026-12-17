@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.2.3'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.2.4'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -82,7 +82,8 @@
     mdirty: {}, mtimer: {}, msaving: {}, hist: [], fromGuide: null, w: 20, t0: 0, t1: 96,
     barEls: {}, laneEls: {}, rowEls: {}, strip: {}, sum: null, warn: [], dq: [],
     dept: '', dmap: {}, groups: {}, mine: null, pchip: null, postRows: [], td: {}, pmap: {}, open: {}, totOpen: false, rows: [],
-    month: '', mon: null, monP: '', monSel: null
+    month: '', mon: null, monP: '', monSel: null,
+    pq: {}, ptimer: 0, psaving: false, rules: null, imp: null   // 月の表: まだ送っていない直し（月|部門 → { 人: { 日: 字 } }）・取り込みの読み方・取り込みの途中
   };
   var pref = loadPref();
   A.view = /^(reg|all|each)$/.test(pref.view) ? pref.view : 'all';
@@ -207,7 +208,7 @@
     A.deptInit = true;
     rebuildCtx();
     A.weeks = {}; A.undo = []; A.redo = []; A.sel = null; A.place = null; A.brush = null; A.conflict = {}; A.dirty = {}; A.mine = null; A.pchip = null; $('copyRep').hidden = true;
-    A.mon = null; A.monP = ''; A.monSel = null;
+    A.mon = null; A.monP = ''; A.monSel = null; A.imp = null; renderImp();
     if (st.week) { A.week = st.week.week; A.weeks[A.week] = st.week; A.W = st.week; }
     else { A.week = nextMonday(); A.W = null; loadWeek(A.week); }
     savePref();
@@ -389,7 +390,7 @@
     o = o || {};
     if (id === 'log' && !seesLog()) id = 'shift';
     if (!o.noPush) pushHist();
-    if (A.screen !== id) flushMasters();
+    if (A.screen !== id) { flushMasters(); flushPlan(); }
     A.screen = id; savePref();
     $('loginBox').hidden = true;
     document.querySelectorAll('.scr').forEach(function (s) { s.hidden = s.id !== 'scr-' + id; });
@@ -619,6 +620,8 @@
           if (av[1] < A.t1) lane.appendChild(h('div', { class: 'na', style: { left: ((Math.max(av[1], A.t0) - A.t0) * w) + 'px', width: ((A.t1 - Math.max(av[1], A.t0)) * w) + 'px' } }));
         }
       }
+      var pof = !p.guest && A.W.offs && A.W.offs[d] ? A.W.offs[d][p.id] : '';   // 月の表の公休・有休（提案はこの日に置かない）
+      if (pof) lane.appendChild(h('div', { class: 'pof', title: p.name + 'さん ' + pof + '（月の表）', text: pof }));
       A.laneEls[p.id] = lane;
       // 行のまとまり: 全部の部門＝部門ごと・部門の表＝その部門の人 → ほかの部門から入る人 → 本部応援（この日だけ）
       var grp = p.guest ? 'g' : X ? (home === X ? '' : 'x') : home, first = grp !== prevG && !(X && grp === ''); prevG = grp;
@@ -1040,7 +1043,7 @@
     if ((A.dept || A.S.depts) && !only) { toast('置き直せる人がいません（自分の部門を選びます）'); return; }
     var keep = 0; A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.fix && (!only || only[b.st]) && (!A.dept || barDeptOf(b) === A.dept)) keep++; }); });
     // 部門の表: その部門の人を、その部門の持ち場（と部門の合計）だけで置き直す。同じ人のほかの部門の帯はそのまま
-    var out = C.propose(ctx, { days: A.W.days }, function () { return barId(); }, only ? { only: only, dept: A.dept || undefined } : undefined);
+    var out = C.propose(ctx, { days: A.W.days }, function () { return barId(); }, { only: only || undefined, dept: only ? A.dept || undefined : undefined, off: A.W.offs || undefined });   // 月の表の公休・有休の日は置かない
     var changed = [];
     for (var d = 0; d < 7; d++) if (!same(out[d], A.W.days[d])) changed.push(d);
     if (changed.length) change(function (days) { changed.forEach(function (k) { days[k] = out[k]; }); return changed; }, '提案');
@@ -1296,6 +1299,106 @@
     pd.brk.forEach(function (x) { tl.appendChild(h('span', { class: 'bk', style: { left: ((x.s - a) / L * 100) + '%', width: ((x.e - x.s) / L * 100) + '%' } })); });
     return { el: tl, a: a, z: z };
   }
+  // ---- 月の表の字（出・公休・有休）。直すのは店長とその部門のチーフ（窓口が確かめる）。押すと手元に当て、手が止まって 0.7 秒で送る（送るのは直した人の行だけ）
+  function canPlan(dp) { return !!dp && can('edit') && myDept(dp) && !!A.dmap[dp] && !A.dmap[dp].off; }
+  function planSig(pl) { return (pl || []).map(function (r) { return r.dept + '|' + r.pid + '|' + r.ver; }).sort().join(','); }
+  /** 人 → 日 → 字。部門の表＝その部門の行（ほかの部門の行は公休・有休だけ）・全部の部門＝全部の行（休みが勝つ） */
+  function planMap(mon) {
+    var pm = {}, X = A.dept;
+    ((mon && mon.plan) || []).forEach(function (r) {
+      var mine = !X || r.dept === X, m = pm[r.pid] || (pm[r.pid] = {});
+      Object.keys(r.days || {}).forEach(function (dt) { var v = r.days[dt]; if (!mine && !C.PLAN_OFF[v]) return; if (!m[dt] || C.PLAN_OFF[v]) m[dt] = v; });
+    });
+    return pm;
+  }
+  /** その人・部門の月の表の行（make＝無ければ作る） */
+  function planRow(mon, pid, dept, make) {
+    var r = null; (mon.plan || []).forEach(function (x) { if (x.pid === pid && x.dept === dept) r = x; });
+    if (!r && make) { r = { pid: pid, dept: dept, days: {}, ver: 0 }; mon.plan.push(r); }
+    return r;
+  }
+  /** まだ送っていない直しを、手元の月の表に当てる（読み直した表にも） */
+  function planLocal(mon) {
+    if (!mon) return;
+    Object.keys(A.pq).forEach(function (k) {
+      var q = A.pq[k]; if (q.month !== mon.month || q.code !== mon.code) return;
+      Object.keys(q.rows).forEach(function (pid) { var r = planRow(mon, pid, q.dept, true); Object.keys(q.rows[pid]).forEach(function (dt) { var v = q.rows[pid][dt]; if (v) r.days[dt] = v; else delete r.days[dt]; }); });
+    });
+    planOffsLocal(mon);
+  }
+  /** 月の表の公休・有休を、その月の週（いま開いている週・先に読んだ週）に当てる（提案がすぐ使う） */
+  function planOffsLocal(mon) {
+    var inM = {}; C.monthDates(mon.month).forEach(function (x) { inM[x.date] = true; });
+    C.monthWeeks(mon.month).forEach(function (wk) {
+      var o = C.planOffs(mon.plan, wk);
+      [A.W && A.week === wk ? A.W : null, A.weeks[wk], mon.weeks[wk]].forEach(function (W) {
+        if (!W) return;
+        var cur = W.offs || [{}, {}, {}, {}, {}, {}, {}];
+        W.offs = cur.map(function (m, d) { return inM[C.addDays(wk, d)] ? o[d] : m; });
+      });
+    });
+  }
+  function setPlan(pid, date, v) {
+    var dp = A.dept, k = A.month + '|' + dp, q = A.pq[k] || (A.pq[k] = { code: A.code, month: A.month, dept: dp, rows: {} });   // 送る先（店・月・部門）は押したときに決める
+    (q.rows[pid] || (q.rows[pid] = {}))[date] = v;
+    planLocal(A.mon);
+    clearTimeout(A.ptimer); setSave('busy', '保存を待っています…'); A.ptimer = setTimeout(flushPlan, SAVE_WAIT);
+  }
+  /** 窓口の答え（その月・部門の月の表の行と、変わった週）を手元に当てる */
+  function planApply(q, r) {
+    var here = !!(A.mon && A.mon.code === q.code && A.mon.month === q.month);
+    if (here) A.mon.plan = A.mon.plan.filter(function (x) { return x.dept !== q.dept; }).concat(r.plan || []);
+    if (A.code === q.code) (r.weeks || []).forEach(function (w) {
+      if (A.mon && A.mon.code === q.code && A.mon.weeks[w.week]) A.mon.weeks[w.week] = Object.assign({}, A.mon.weeks[w.week], w);
+      if (A.W && A.week === w.week) {   // いま開いている週: 手で直してまだ送っていない日は残す（送るときに食い違いとして選ばせる）
+        for (var d = 0; d < 7; d++) if (A.W.ver[d] !== w.ver[d] && !A.dirty[d]) { A.W.days[d] = w.days[d]; A.W.ver[d] = w.ver[d]; }
+      } else if (A.weeks[w.week]) A.weeks[w.week] = Object.assign({}, A.weeks[w.week], w);
+    });
+    if (here) planLocal(A.mon);
+  }
+  async function flushPlan(opt) {
+    clearTimeout(A.ptimer); A.ptimer = 0;
+    if (A.psaving || !Object.keys(A.pq).length) return;
+    A.psaving = true; setSave('busy', '保存中…');
+    var t0 = performance.now(), kept = 0, ok = true;
+    try {
+      await flush();   // 週の表の直しを先に送る（同じ日の版がぶつからないように）
+      var ks = Object.keys(A.pq);
+      for (var i = 0; i < ks.length; i++) {   // 1つずつ送る（窓口のロックと、手元の送る列の二段）
+        var q = A.pq[ks[i]]; if (!q) continue; delete A.pq[ks[i]];
+        var rows = Object.keys(q.rows).map(function (pid) { return { pid: pid, set: q.rows[pid] }; });
+        try {
+          var r = await callGAS('saveMonth', { store: q.code, month: q.month, dept: q.dept, opId: rid('p'), rows: rows }, opt);
+          planApply(q, r); kept += r.kept || 0;
+        } catch (e) {
+          if (retryable(e)) { planRequeue(q); throw e; }
+          ok = false; toast('月の表を保存できませんでした: ' + e.message + '（読み直しました）');
+          if (A.mon && A.mon.month === q.month) loadMonth(true);
+        }
+      }
+      if (ok) setSave('ok', '✓ 自動保存 ' + nowHm()); else setSave('ng', '⚠ 保存できない直しがありました');
+      if (kept) toast('休みにした日に、手で置いた帯が ' + kept + ' 本あります（週の表で消せます）');
+      mark('月の表の保存', performance.now() - t0);
+    } catch (e) {
+      setSave('ng', '⚠ 保存できませんでした（' + e.message + '）・5 秒後にもう一度送ります');
+      A.ptimer = setTimeout(flushPlan, 5000);
+    } finally { A.psaving = false; }
+    if (Object.keys(A.pq).length && !A.ptimer) A.ptimer = setTimeout(flushPlan, SAVE_WAIT);
+    if (A.screen === 'month') drawMonthKeep(); else if (A.screen === 'shift' && A.W) renderShift();
+  }
+  /** 送れなかった直しを戻す（送っている間に押した、新しい字は残す） */
+  function planRequeue(q) {
+    var k = q.month + '|' + q.dept, cur = A.pq[k] || (A.pq[k] = { code: q.code, month: q.month, dept: q.dept, rows: {} });
+    Object.keys(q.rows).forEach(function (pid) { var m = cur.rows[pid] || (cur.rows[pid] = {}); Object.keys(q.rows[pid]).forEach(function (dt) { if (!(dt in m)) m[dt] = q.rows[pid][dt]; }); });
+  }
+  /** 描き直しても、押していた所（ます・字の釦）に戻る */
+  function drawMonthKeep() {
+    var a = document.activeElement, inW = a && $('monWrap').contains(a), sel = null;
+    if (inW && a.getAttribute('data-pv') !== null) sel = '.pled button[data-pv="' + a.getAttribute('data-pv') + '"]';
+    else if (inW && a.classList.contains('mc')) sel = '#monTable button.mc[data-pid="' + a.getAttribute('data-pid') + '"][data-date="' + a.getAttribute('data-date') + '"]';
+    drawMonth();
+    var nb = sel && document.querySelector(sel); if (nb) nb.focus({ preventScroll: true });
+  }
   async function loadMonth(quiet) {
     var code = A.code, month = A.month;
     if (!quiet) { A.mon = null; drawMonth(); }
@@ -1307,9 +1410,14 @@
       r.weeks.forEach(function (w) {
         weeks[w.week] = w;
         if (w.week !== A.week) A.weeks[w.week] = w;   // 週の表へ行ったときも、いま読んだ物を使う（いま開いている週は手元の物のまま）
+        else if (A.W && w.offs) A.W.offs = w.offs;    // 月の表の公休・有休は、いま開いている週にも当てる
         if (same && JSON.stringify(A.mon.weeks[w.week] && A.mon.weeks[w.week].ver) !== JSON.stringify(w.ver)) same = false;
       });
-      var was = A.mon; A.mon = { code: code, month: month, weeks: weeks };
+      var plan = r.plan || [];
+      if (same && planSig(A.mon.plan) !== planSig(plan)) same = false;
+      if (r.rules) A.rules = { code: code, v: r.rules };
+      var was = A.mon; A.mon = { code: code, month: month, weeks: weeks, plan: plan };
+      if (A.pq[month + '|' + A.dept]) planLocal(A.mon);   // まだ送っていない直しを、読み直した表にも当てる
       if (!quiet || !was || !same) drawMonth();
     } catch (e) {
       if (A.month !== month || quiet) return;
@@ -1338,7 +1446,8 @@
       (grp || who).appendChild(h('option', { value: p.id, text: p.name }));
     });
     who.value = A.monP || '';
-    $('monLead').textContent = A.monP ? '日を押すと、その日の週の表を開きます。' : 'ますを押すと、その日の時刻と作業が下に出ます。名前を押すと、その人の1か月。';
+    $('monLead').textContent = A.monP ? '日を押すと、その日の週の表を開きます。' : 'ますを押すと、その日の時刻と作業' + (canPlan(A.dept) ? 'と月の表の字（出勤・公休・有休）' : '') + 'が下に出ます。名前を押すと、その人の1か月。' + (A.mon && A.mon.plan && A.mon.plan.length ? '「公」「有」＝月の表の公休・有休。' : '');
+    $('monImpBtn').hidden = !impDepts().length;
     var wrap = $('monWrap'); clear(wrap);
     if (!A.mon) { wrap.appendChild(h('p', { class: 'loading' }, h('span', { class: 'spin' }), '月を読み込み中…')); return; }
     if (A.monP) drawPersonMonth(wrap, staffOf(A.monP), ps); else drawMonthTable(wrap, ps);
@@ -1356,6 +1465,7 @@
     var tb = h('tbody'), cnt = ds.map(function () { return 0; }), prev = null, X = A.dept;
     // 日ごとの帯を人で分けておく（人×日のたびに、その日の帯を全部見ない）
     var byP = ds.map(function (x) { var w = monWeek(x.week), m = {}; if (w) (w.days[x.d] || []).forEach(function (b) { (m[b.st] || (m[b.st] = [])).push(b); }); return w ? m : null; });
+    var pm = planMap(A.mon);   // 月の表の字（公休・有休・出）
     ps.forEach(function (p) {
       var gk = X ? (deptOfP(p) === X ? X : '+') : deptOfP(p);   // 部門の表: その部門の人 → ほかの部門から入る人
       if (gk !== prev && (!X || gk === '+')) { var dd0 = A.dmap[gk]; tb.appendChild(h('tr', { class: 'pg' }, h('th', { class: 'stick', colspan: ncol, style: { boxShadow: 'inset 6px 0 0 ' + (dd0 ? dd0.color : '#94a3b8') } }, h('span', { class: 'pgl', text: gk === '+' ? 'ほかの部門から入る人' : deptName(gk) })))); }
@@ -1367,10 +1477,11 @@
       ds.forEach(function (x, i) {
         var bars = byP[i] ? byP[i][p.id] || [] : null, pd = bars && bars.length ? C.personDay(bars, p.id, barDeptOf, X || undefined) : null, on = !!(sel && sel.pid === p.id && sel.date === x.date);
         var od = !pd && X && bars && bars.length ? monOther(bars, p.id) : [];   // 部門の表: この日はほかの部門だけに入る＝薄い字で部門の名前
+        var pv = (pm[p.id] || {})[x.date] || '', off = !!C.PLAN_OFF[pv];         // 月の表: 公休・有休＝「公」「有」・帯の無い出＝薄い「出」・休みなのに帯＝赤い角
         if (pd) { n++; work += pd.work; cnt[i]++; }
-        tr.appendChild(h('td', { class: (pd ? 'w' : od.length ? 'oth' : '') + (x.d >= 5 ? ' we' : '') + (on ? ' on' : '') },
-          h('button', { type: 'button', class: 'mc', 'data-pid': p.id, 'data-date': x.date, 'aria-pressed': String(on), 'aria-label': p.name + ' ' + x.n + '日 ' + (pd ? hm(pd.s) + '〜' + hm(pd.e) : od.length ? od.map(deptName).join('・') + 'に入る' : '入っていない') },
-            pd ? [h('b', { text: hc(pd.s) }), h('i', { text: hc(pd.e) })] : od.length ? h('i', { text: (A.dmap[od[0]] && A.dmap[od[0]].short) || deptName(od[0]) }) : null)));
+        tr.appendChild(h('td', { class: (pd ? 'w' + (off ? ' pcf' : '') : od.length ? 'oth' : off ? 'pof' : pv === '出' ? 'pde' : '') + (x.d >= 5 ? ' we' : '') + (on ? ' on' : '') },
+          h('button', { type: 'button', class: 'mc', 'data-pid': p.id, 'data-date': x.date, 'aria-pressed': String(on), 'aria-label': p.name + ' ' + x.n + '日 ' + (pd ? hm(pd.s) + '〜' + hm(pd.e) : od.length ? od.map(deptName).join('・') + 'に入る' : off ? pv : pv === '出' ? '出勤（帯はまだ無い）' : '入っていない') + (pd && off ? '（月の表は' + pv + '）' : '') },
+            pd ? [h('b', { text: hc(pd.s) }), h('i', { text: hc(pd.e) })] : od.length ? h('i', { text: (A.dmap[od[0]] && A.dmap[od[0]].short) || deptName(od[0]) }) : off ? h('i', { text: pv.charAt(0) }) : pv === '出' ? h('i', { text: '出' }) : null)));
       });
       tr.appendChild(h('td', { class: 'num', text: String(n) })); tr.appendChild(h('td', { class: 'num', text: H(work) }));
       tb.appendChild(tr);
@@ -1419,6 +1530,17 @@
       pd.parts.forEach(function (g) { var l = partLook(g); ul.appendChild(h('li', { class: A.dept && g.d !== A.dept ? 'oth' : '' }, h('span', { class: 'sw', style: { background: l.color } }), ((many || (A.dept && g.d !== A.dept)) && g.t ? deptName(g.d) + '・' : '') + l.name + '　' + hm(g.s) + '〜' + hm(g.e))); });
       box.appendChild(ul);
     }
+    // 月の表の字（部門の表・店長とその部門のチーフ）: 押すと自動で保存
+    if (canPlan(A.dept) && !p.off && C.deptsOf(p, A.td).indexOf(A.dept) >= 0) {
+      var pr = planRow(A.mon, p.id, A.dept, false), cur = (pr && pr.days[date]) || '';
+      box.appendChild(h('div', { class: 'pled', role: 'group', 'aria-label': '月の表（' + deptName(A.dept) + '）' },
+        h('span', { class: 'pll', text: '月の表' }),
+        [['出', '出勤'], ['公休', '公休'], ['有休', '有休'], ['', 'なし']].map(function (o) {
+          return h('button', { type: 'button', class: 'btn sm pv' + (cur === o[0] ? ' on' : ''), 'data-pv': o[0], 'aria-pressed': String(cur === o[0]), text: o[1],
+            onclick: function () { if (cur === o[0]) return; var t0 = performance.now(); setPlan(p.id, date, o[0]); drawMonthKeep(); var nb = document.querySelector('.pled button[data-pv="' + o[0] + '"]'); if (nb) nb.focus({ preventScroll: true }); mark('月の表の字を替える', performance.now() - t0); } });
+        }),
+        h('span', { class: 'tip', text: '押すと自動で保存。出勤＝帯が無ければ' + deptName(A.dept) + 'の帯を置く・休み／なし＝月の表から置いた帯を外す（今日より前の日は帯を変えない）' })));
+    }
     box.appendChild(h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn sm pri', text: lab + 'を週の表で開く →', onclick: function () { openDay(date, p.id); } }),
       h('button', { type: 'button', class: 'btn sm', text: p.name + 'さんの1か月', onclick: function () { pushHist(); A.monP = p.id; A.monSel = null; drawMonth(); window.scrollTo(0, 0); } }),
@@ -1441,7 +1563,7 @@
   function drawPersonMonth(wrap, p, ps) {
     var i = ps.indexOf(p), c = C.contractOf(p, A.ctx.P), dd = A.dmap[deptOfP(p)], n = 0, work = 0, inMonth = {};
     C.monthDates(A.month).forEach(function (x) { inMonth[x.date] = true; });
-    var tb = h('tbody');
+    var tb = h('tbody'), pmp = planMap(A.mon)[p.id] || {};
     C.monthWeeks(A.month).forEach(function (wk) {
       var w = monWeek(wk), tr = h('tr'), wsum = 0;
       for (var d = 0; d < 7; d++) {
@@ -1452,6 +1574,7 @@
           var names = []; pd.parts.forEach(function (g) { var nm = (g.d !== deptOfP(p) && g.t ? deptName(g.d) + '・' : '') + partLook(g).short; if (names.indexOf(nm) < 0) names.push(nm); });
           kids.push(h('span', { class: 'tm', text: hm(pd.s) + '〜' + hm(pd.e) }), segBar(pd, 'mtl sm').el, h('span', { class: 'tk', text: names.join('・') }), h('span', { class: 'hr', text: H(pd.work) + ' 時間' }));
         }
+        if (inM && pmp[date] && (!pd || C.PLAN_OFF[pmp[date]])) kids.push(h('span', { class: 'pvx' + (C.PLAN_OFF[pmp[date]] ? ' off' : ''), text: pmp[date] === '出' ? '出勤（帯はまだ無い）' : pmp[date] + (pd ? '（帯がある）' : '') }));
         tr.appendChild(h('td', { class: (inM ? '' : 'out') + (pd ? ' w' : '') + (d >= 5 ? ' we' : '') },
           h('button', { type: 'button', class: 'cd', 'data-date': date, title: '週の表で開く', 'aria-label': C.dayLabel(wk, d) + ' ' + (pd ? hm(pd.s) + '〜' + hm(pd.e) : '入っていない') + '（週の表で開く）' }, kids)));
       }
@@ -1504,6 +1627,301 @@
     else if (b.classList.contains('cd')) openDay(b.getAttribute('data-date'), A.monP);
   });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && A.screen === 'month' && A.monSel) { A.monSel = null; drawMonth(); } });
+
+  // ================================================================ 2 月の表の取り込み（Excel・0.2.4）
+  //   積み上げ: 何枚でも置ける（同じ名前と大きさのファイルは1回だけ・除いたことを行に書く）。月はシートの見出しで決める（同じ月のシートが2枚なら選ぶ）。
+  //   部門は、いまの部門の表 → ファイルの名前の部門の字 → 選ぶ。表の名前と字の読み方は、店×部門ごとに覚える（次からは聞かない）。
+  //   元の表と読んだ表を横に並べ、その場で直して「取り込む」。取り込んだ後は「戻す」で前の月の表に戻る。ファイルは窓口へ送らない（読んだ字だけ送る）
+  var IMP_PARTS = ['vendor/zip.js', 'vendor/xlsx.js', 'vendor/formula.js', 'vendor/book.js', 'vendor/view.js', 'month_import.js'];
+  var impLoading = null;
+  function impParts() {
+    if (window.MonthImport && window.BumonBook && window.BumonView) return Promise.resolve();
+    if (impLoading) return impLoading;
+    var v = APP_BUILD.replace(/^shift-web-/, '');
+    impLoading = IMP_PARTS.reduce(function (pr, src) {
+      return pr.then(function () { return new Promise(function (ok, ng) { var s = document.createElement('script'); s.src = src + '?v=' + v; s.onload = ok; s.onerror = function () { ng(new Error('読む部品を開けませんでした。画面を読み込み直してください')); }; document.head.appendChild(s); }); });
+    }, Promise.resolve());
+    impLoading.catch(function () { impLoading = null; });
+    return impLoading;
+  }
+  function todayStr() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  /** 取り込める部門（店長とその部門のチーフ・人がいる部門） */
+  function impDepts() { return A.S && A.ctx ? deptChoices().filter(function (d) { return canPlan(d.id) && impPeople(d.id).length; }) : []; }
+  function impPeople(dp) { return A.ctx.staff.filter(function (p) { return !p.off && C.deptsOf(p, A.td).indexOf(dp) >= 0; }); }
+  function impRule(dp) {
+    var I = A.imp, base = (A.rules && A.rules.code === A.code && A.rules.v && A.rules.v[dp]) || {};
+    return { names: Object.assign({}, base.names || {}, I.names), words: Object.assign({}, base.words || {}, I.words), num: I.num || base.num || 'start' };
+  }
+  /** 読めた月 → [{ f: ファイル, s: シート, ref }]（新しい月が先） */
+  function impMonths() {
+    var m = {};
+    A.imp.files.forEach(function (f, fi) { if (f.st === 'ok') f.sheets.forEach(function (s, si) { if (s.ok) (m[s.month] || (m[s.month] = [])).push({ f: f, s: s, ref: fi + ':' + si }); }); });
+    return m;
+  }
+  /** 月・部門が決まっていなければ決める: 月＝いま見ている月があればその月・無ければ新しい月。部門＝いまの部門の表 → ファイルの名前の部門の字 */
+  function impAuto() {
+    var I = A.imp, ms = Object.keys(impMonths()).sort().reverse();
+    if (!I.month || ms.indexOf(I.month) < 0) I.month = ms.indexOf(A.month) >= 0 ? A.month : ms[0] || '';
+    var ds = impDepts();
+    if (I.dept && !ds.some(function (d) { return d.id === I.dept; })) I.dept = '';
+    if (!I.dept && A.dept && canPlan(A.dept) && ds.some(function (d) { return d.id === A.dept; })) I.dept = A.dept;
+    if (!I.dept) {
+      var hit = [];
+      I.files.forEach(function (f) { if (f.st !== 'ok' || !f.hint) return; var w = MonthImport.fold(f.hint.words); ds.forEach(function (d) { if ((w.indexOf(MonthImport.fold(d.name)) >= 0 || (d.short && w.indexOf(MonthImport.fold(d.short)) >= 0)) && hit.indexOf(d.id) < 0) hit.push(d.id); }); });
+      if (hit.length === 1) I.dept = hit[0];
+    }
+  }
+  function openImp() {
+    if (!A.imp) A.imp = { files: [], month: '', dept: '', pick: {}, num: '', names: {}, words: {}, res: null, busy: false, err: '', views: {} };
+    A.imp.err = '';
+    renderImp();
+    impParts().then(function () { if (A.imp) renderImp(); }).catch(function (e) { if (A.imp) { A.imp.err = e.message; renderImp(); } });
+    var lb = document.querySelector('#monImp .midrop'); if (lb) lb.focus({ preventScroll: true });
+    $('monImp').scrollIntoView({ block: 'nearest' });
+  }
+  function closeImp() { A.imp = null; renderImp(); var b = $('monImpBtn'); if (b && !b.hidden) b.focus({ preventScroll: true }); }
+  function impAdd(list) {
+    var I = A.imp; if (!I) return;
+    Array.prototype.slice.call(list || []).forEach(function (f) {
+      var ent = { key: f.name + '|' + f.size, name: f.name, size: f.size, st: 'busy', why: '', sheets: [] };
+      I.files.push(ent);
+      if (I.files.some(function (x) { return x !== ent && x.key === ent.key && x.st !== 'dup'; })) { ent.st = 'dup'; ent.why = '同じファイルを2回置いたので、1回だけ読みます'; return; }
+      if (!/\.xls[xm]$/i.test(f.name)) { ent.st = 'ng'; ent.why = /\.xls$/i.test(f.name) ? '古い形（.xls）は読めません。Excel で開いて .xlsx で保存し直してください' : 'Excel のファイル（.xlsx）ではありません'; return; }
+      if (f.size > 20 * 1024 * 1024) { ent.st = 'ng'; ent.why = '大きすぎます（20MB まで）'; return; }
+      var t0 = performance.now();
+      impParts().then(function () { return f.arrayBuffer(); }).then(function (buf) { return BumonBook.openWorkbook(new Uint8Array(buf)); }).then(function (wb) {
+        ent.wb = wb; ent.sheets = MonthImport.readBook(wb, todayStr()); ent.hint = MonthImport.fileHints(f.name);
+        ent.st = ent.sheets.some(function (s) { return s.ok; }) ? 'ok' : 'ng';
+        if (ent.st === 'ng') ent.why = '月の表のシートが見つかりません（日の番号 1・2・3 … と曜日の行がある表）';
+        mark('月の表のファイルを読む', performance.now() - t0);
+      }).catch(function (e) { ent.st = 'ng'; ent.why = '開けませんでした（' + e.message + '）'; }).then(function () { if (A.imp === I) { impAuto(); renderImp(); } });
+    });
+    I.res = null; I.err = '';
+    renderImp();
+  }
+  /** いま選んでいる月のシート（同じ月が2枚以上なら、選んだ物だけ） */
+  function impSheet() {
+    var I = A.imp, refs = impMonths()[I.month] || [];
+    if (refs.length === 1) return refs[0];
+    for (var i = 0; i < refs.length; i++) if (refs[i].ref === I.pick[I.month]) return refs[i];
+    return null;
+  }
+  /** シートの中の字の数（同じ月のシートを見分けるため） */
+  function impCount(s) {
+    var c = { '出': 0, '公休': 0, '有休': 0, n: 0 };
+    s.rows.forEach(function (r) { r.raw.forEach(function (v) { var x = MonthImport.readCell(v, {}); if (x.v) c[x.v]++; if (typeof v === 'number') c.n++; }); });
+    return '人 ' + s.rows.length + '・出勤 ' + c['出'] + '・公休 ' + c['公休'] + '・有休 ' + c['有休'] + (c.n ? '・数字 ' + c.n : '');
+  }
+  /** 読んだ表 → 送る形と、止める理由・気づき */
+  function impCurrent() {
+    var I = A.imp, ref = impSheet(); if (!ref || !I.dept) return null;
+    var pw = C.planWin(A.ctx), rule = impRule(I.dept), ip = MonthImport.interpret(ref.s, impPeople(I.dept), rule);
+    var block = [], note = [], cnt = { '出': 0, '公休': 0, '有休': 0 }, out = 0;
+    var undecided = ip.rows.filter(function (x) { return !x.pid && x.how !== 'rule'; }).length, asks = Object.keys(ip.asks).length;
+    if (undecided) block.push('名前を決めていない行が ' + undecided + ' 行あります（人を選ぶか「取り込まない」）');
+    if (asks) block.push('読み方の分からない字が ' + asks + ' 種類あります（上の「字の読み方」で選ぶ）');
+    if (ip.dup.length) block.push('同じ人を2つの行に選んでいます（' + ip.dup.map(function (id) { return (staffOf(id) || {}).name || id; }).join('・') + '）');
+    var rows = block.length ? null : MonthImport.toSave(ip);
+    if (rows) rows.forEach(function (r) { Object.keys(r.set).forEach(function (dt) { if (r.set[dt]) cnt[r.set[dt]]++; }); Object.keys(r.start).forEach(function (dt) { if (r.start[dt] < pw[0] || r.start[dt] >= pw[1]) out++; }); });
+    if (rows && !rows.length) block.push('取り込む人がいません');
+    var skip = ip.rows.filter(function (x) { return !x.pid && x.how === 'rule'; }).length;
+    if (skip) note.push('取り込まない行 ' + skip);
+    var ahBad = ip.rows.filter(function (x) { return x.pid && x.ah !== null && x.ah !== x.work; }).length;
+    if (ahBad) note.push('表の右の日数と、読んだ出勤の日数が違う行 ' + ahBad + '（読んだ表の右の列）');
+    if (out) note.push('帯を置ける時間の外の時刻 ' + out + '（置ける時間の端から置きます）');
+    var stn = ref.f.hint && ref.f.hint.store, me = (A.S.store.name || '');
+    if (stn && MonthImport.fold(me).indexOf(MonthImport.fold(stn)) < 0 && MonthImport.fold(stn).indexOf(MonthImport.fold(me)) < 0) note.push('ファイルの名前の店【' + stn + '】と、いまの店（' + me + '）が違います');
+    var names = {}; ip.rows.forEach(function (x) { names[x.name] = x.pid; });
+    return { ref: ref, ip: ip, rows: rows, block: block, note: note, cnt: cnt, month: ref.s.month, rule: { names: Object.assign({}, rule.names, names), words: rule.words, num: rule.num } };
+  }
+  // ファイルは取り込みの枠のどこへ落としてもよい（枠は1つ・描き直しても残る）
+  (function () {
+    var box = $('monImp'), depth = 0;
+    box.addEventListener('dragenter', function (e) { if (!A.imp) return; e.preventDefault(); depth++; box.classList.add('over'); });
+    box.addEventListener('dragover', function (e) { if (!A.imp) return; e.preventDefault(); });
+    box.addEventListener('dragleave', function () { depth = Math.max(0, depth - 1); if (!depth) box.classList.remove('over'); });
+    box.addEventListener('drop', function (e) { if (!A.imp) return; e.preventDefault(); depth = 0; box.classList.remove('over'); impAdd(e.dataTransfer.files); });
+  })();
+  function renderImp() {
+    var box = $('monImp'), I = A.imp;
+    if (!I) { box.hidden = true; clear(box); return; }
+    var t0 = performance.now(), rt0 = box.querySelector('.mirt'), sx = rt0 ? rt0.scrollLeft : 0, sy = rt0 ? rt0.scrollTop : 0;
+    var ae = document.activeElement, focusLab = ae && box.contains(ae) ? ae.getAttribute('aria-label') : '';
+    // 元の表（大きい表）は外さずに残す: 外して付け直すと、字を1つ選ぶたびに全部の形を計算し直す（CPU 4倍で 0.2〜0.4 秒）
+    var keep = box.querySelector('.mi2');
+    box.hidden = false;
+    Array.prototype.slice.call(box.childNodes).forEach(function (n) { if (n !== keep) box.removeChild(n); });
+    var put = function (x) { return keep && keep.parentNode === box ? box.insertBefore(x, keep) : box.appendChild(x); };
+    var drop2 = function () { if (keep && keep.parentNode === box) box.removeChild(keep); keep = null; };
+    put(h('div', { class: 'mih' }, h('h3', { text: 'Excel の月の表を取り込む' }), h('span', { class: 'tip', text: '出勤・公休・有休を、月の表に入れます。ファイルは送りません（読んだ字だけ）。' + (A.S && A.S.store.demo ? '見本の店では、表の名前を覚えません（画面を閉じると忘れます）。' : '') }), h('button', { type: 'button', class: 'btn sm', text: '閉じる', onclick: closeImp })));
+    var inp = h('input', { type: 'file', id: 'impFile', accept: '.xlsx,.xlsm', multiple: true, class: 'vh', tabindex: '-1' });
+    inp.addEventListener('change', function () { impAdd(this.files); this.value = ''; });
+    var drop = h('label', { class: 'midrop', for: 'impFile', tabindex: '0', role: 'button' }, h('b', { text: '📄 ファイルを選ぶ' }), h('span', { text: 'ここへ落としてもよい・何枚でも（同じファイルは1回だけ）' }), inp);
+    drop.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inp.click(); } });
+    put(drop);
+    if (I.files.length) {
+      var ul = h('ul', { class: 'mifl' });
+      I.files.forEach(function (f, fi) {
+        var ok = f.sheets.filter(function (s) { return s.ok; }), ms = [];
+        ok.forEach(function (s) { if (ms.indexOf(s.label) < 0) ms.push(s.label); });
+        ul.appendChild(h('li', { class: f.st },
+          h('span', { class: 'fn', text: f.name }), h('span', { class: 'fs', text: Math.max(1, Math.round(f.size / 1024)) + ' KB' }),
+          h('span', { class: 'fr', text: f.st === 'busy' ? '読んでいます…' : f.st === 'ok' ? '読めた月: ' + ms.slice(0, 4).join('・') + (ms.length > 4 ? ' ほか ' + (ms.length - 4) + ' か月' : '') + (f.sheets.length > ok.length ? '（月の表でないシート ' + (f.sheets.length - ok.length) + '）' : '') : f.why }),
+          h('button', { type: 'button', class: 'ib', 'aria-label': f.name + ' を外す', text: '✕', onclick: function () { I.files.splice(fi, 1); I.views = {}; I.res = null; impAuto(); renderImp(); } })));
+      });
+      put(ul);
+    }
+    if (I.err) put(h('p', { class: 'mierr', role: 'alert', text: '⚠ ' + I.err }));
+    if (I.res) put(impResult());
+    var months = impMonths(), mkeys = Object.keys(months).sort().reverse();
+    if (!mkeys.length || I.res) { drop2(); mark('取り込みを描く', performance.now() - t0); return; }
+    // 月・部門・（同じ月が2枚なら）シートを選ぶ
+    var msel = h('select', { 'aria-label': '取り込む月' }, mkeys.map(function (m) { return h('option', { value: m, text: monLabel(m) + (months[m].length > 1 ? '（シート ' + months[m].length + ' 枚）' : '') }); }));
+    msel.value = I.month; msel.addEventListener('change', function () { I.month = this.value; renderImp(); });
+    var ds = impDepts(), dsel = h('select', { 'aria-label': '取り込む部門', class: I.dept ? '' : 'bad' }, [h('option', { value: '', text: '部門を選ぶ' })].concat(ds.map(function (d) { return h('option', { value: d.id, text: d.name }); })));
+    dsel.value = I.dept; dsel.addEventListener('change', function () { I.dept = this.value; renderImp(); });
+    put(h('div', { class: 'mipick' }, h('label', { class: 'fld' }, h('span', { text: '月' }), msel), h('label', { class: 'fld' }, h('span', { text: '部門' }), dsel)));
+    var refs = months[I.month] || [];
+    if (refs.length > 1) {
+      var pk = h('fieldset', { class: 'misame' + (impSheet() ? '' : ' bad') }, h('legend', { text: monLabel(I.month) + 'のシートが ' + refs.length + ' 枚あります。どれを取り込みますか' }));
+      var many = I.files.filter(function (f) { return f.st === 'ok'; }).length > 1;
+      refs.forEach(function (x) {
+        var rb = h('input', { type: 'radio', name: 'impSame', value: x.ref });
+        rb.checked = I.pick[I.month] === x.ref;
+        rb.addEventListener('change', function () { I.pick[I.month] = x.ref; renderImp(); });
+        pk.appendChild(h('label', { class: 'misr' }, rb, h('b', { text: '「' + x.s.name.trim() + '」' }), many ? h('span', { class: 'fs', text: x.f.name }) : null, x.s.state !== 'visible' ? h('span', { class: 'fs', text: '隠したシート' }) : null, h('span', { class: 'fs', text: impCount(x.s) })));
+      });
+      put(pk);
+    }
+    var cur = impCurrent();
+    if (!cur) { drop2(); if (!I.dept) put(h('p', { class: 'mierr', text: '取り込む部門を選んでください。' })); mark('取り込みを描く', performance.now() - t0); return; }
+    // 取り込む行（まとめ・止める理由・気づき）
+    var go = h('button', { type: 'button', class: 'btn pri', id: 'impGo', disabled: !!cur.block.length || I.busy, text: I.busy ? '取り込んでいます…' : '取り込む', onclick: doImport });
+    put(h('div', { class: 'migo' }, go,
+      h('div', { class: 'mism' },
+        h('b', { text: monLabel(cur.month) + '・' + deptName(I.dept) + ': ' + (cur.rows ? cur.rows.length + ' 人（出勤 ' + cur.cnt['出'] + '・公休 ' + cur.cnt['公休'] + '・有休 ' + cur.cnt['有休'] + '）' : 'まだ取り込めません') }),
+        cur.block.map(function (t) { return h('div', { class: 'mibl', text: '⚠ ' + t }); }),
+        cur.note.map(function (t) { return h('div', { class: 'mino', text: t }); }),
+        h('div', { class: 'mino', text: '今日より前の日は、帯を変えません（月の表の字だけ入れます）。手で直した帯はそのまま。' }))));
+    // 字の読み方・数字の読み方
+    var asks = Object.keys(cur.ip.asks), anyNum = cur.ref.s.rows.some(function (r) { return r.raw.some(function (v) { return typeof v === 'number'; }); });
+    if (asks.length || anyNum) {
+      var fx = h('div', { class: 'mifix', role: 'group', 'aria-label': '字の読み方' }, h('b', { text: '字の読み方' }));
+      if (anyNum) {
+        var ns = h('select', { 'aria-label': '数字の読み方' }, [h('option', { value: 'start', text: '始まりの時刻（10＝10:00）' }), h('option', { value: 'mark', text: '出勤の印（時刻は入れる時間から）' })]);
+        ns.value = impRule(I.dept).num; ns.addEventListener('change', function () { I.num = this.value; renderImp(); });
+        fx.appendChild(h('label', { class: 'fld' }, h('span', { text: 'ますの数字（10 など）は' }), ns));
+      }
+      asks.forEach(function (w) {
+        var ws = h('select', { class: 'bad', 'aria-label': '「' + w + '」の読み方' }, [['?', '選ぶ'], ['出', '出勤'], ['公休', '公休'], ['有休', '有休'], ['-', 'なし（決めない）']].map(function (o) { return h('option', { value: o[0], text: o[1] }); }));
+        ws.value = '?'; ws.addEventListener('change', function () { if (this.value === '?') return; I.words[w] = this.value === '-' ? '' : this.value; renderImp(); });
+        fx.appendChild(h('label', { class: 'fld' }, h('span', { text: '「' + w + '」（' + cur.ip.asks[w] + ' か所）は' }), ws));
+      });
+      put(fx);
+    }
+    // 元の表と読んだ表を横に並べる
+    var right = h('section', { class: 'mipane', 'aria-label': '読んだ表' }, h('h4', { text: '読んだ表（' + deptName(I.dept) + 'の人に当てた形）' }), impReadTable(cur));
+    if (keep && keep.__v && keep.__v === I.views[cur.ref.ref]) keep.replaceChild(right, keep.lastElementChild);
+    else {
+      drop2();
+      var two = h('div', { class: 'mi2' });
+      two.appendChild(h('section', { class: 'mipane', 'aria-label': '元の表' }, h('h4', { text: '元の表（' + cur.ref.s.name.trim() + '）' }), h('div', { class: 'mixl' }, impView(cur.ref))));
+      two.appendChild(right);
+      two.__v = I.views[cur.ref.ref];
+      box.appendChild(two);
+    }
+    var rt = box.querySelector('.mirt'); if (rt) { if (sx) rt.scrollLeft = sx; if (sy) rt.scrollTop = sy; }
+    if (focusLab) { var fe = [].filter.call(box.querySelectorAll('[aria-label]'), function (e) { return e.getAttribute('aria-label') === focusLab; })[0]; if (fe && fe.focus) fe.focus({ preventScroll: true }); }
+    mark('取り込みを描く', performance.now() - t0);
+  }
+  /** 元の表（Excel と同じ見た目・共通の部品）。シートごとに一度だけ作る */
+  function impView(ref) {
+    var I = A.imp, v = I.views[ref.ref];
+    if (!v) {
+      var wb = ref.f.wb, m = wb.model(ref.s.name), merges = [], re = /<mergeCell\b[^>]*ref="([^"]+)"/g, g;
+      while ((g = re.exec(m.tail))) merges.push(YakuinXlsx.rangeOf(g[1]));
+      var pre = 'xi' + Object.keys(I.views).length;
+      var model = BumonView.sheetModel({ styles: wb.book.styles, sst: wb.book.sst, files: wb.book.files, sheets: [{ name: ref.s.name, sheet: m, merges: merges }] }, 0, { freezeCols: ref.s.head.nameCol });
+      v = I.views[ref.ref] = { dom: BumonView.toDom(model, pre), css: BumonView.cssOf(model, pre) };
+    }
+    var st = $('impCss') || document.head.appendChild(h('style', { id: 'impCss' }));
+    if (st.textContent !== v.css) st.textContent = v.css;
+    return v.dom;
+  }
+  /** 読んだ表: 行＝表の名前と、当てた人（選び直せる）・列＝日（出勤＝始まりの時刻か「出」・公休＝公・有休＝有・分からない字＝？） */
+  function impReadTable(cur) {
+    var I = A.imp, ds = C.monthDates(cur.month), people = impPeople(I.dept);
+    var hr = h('tr', null, h('th', { class: 'stick', scope: 'col', text: '表の名前 → 人' }));
+    ds.forEach(function (x) { hr.appendChild(h('th', { scope: 'col', class: 'dd' + (x.d === 5 ? ' sat' : x.d === 6 ? ' sun' : '') }, h('b', { text: String(x.n) }), h('i', { text: C.DAYS[x.d] }))); });
+    hr.appendChild(h('th', { scope: 'col', class: 'sm', text: '出勤' })); hr.appendChild(h('th', { scope: 'col', class: 'sm', text: '表の日数' }));
+    var tb = h('tbody');
+    cur.ip.rows.forEach(function (x) {
+      var val = x.pid ? x.pid : x.how === 'rule' ? '-' : '?';
+      var cand = x.cand.length ? people.filter(function (p) { return x.cand.indexOf(p.id) >= 0; }) : [];
+      var opts = [h('option', { value: '?', text: '人を選ぶ' }), h('option', { value: '-', text: '取り込まない' })];
+      if (cand.length) opts.push(h('optgroup', { label: '近い名前' }, cand.map(function (p) { return h('option', { value: p.id, text: p.name }); })));
+      opts.push(h('optgroup', { label: deptName(I.dept) + 'に出る人' }, people.map(function (p) { return h('option', { value: p.id, text: p.name }); })));
+      var sel = h('select', { class: 'mips' + (val === '?' ? ' bad' : ''), 'aria-label': '表の「' + x.name + '」に当てる人' }, opts);
+      sel.value = val;
+      sel.addEventListener('change', function () { if (this.value === '?') return; I.names[x.name] = this.value === '-' ? '' : this.value; renderImp(); });
+      var tr = h('tr', { class: !x.pid ? 'skip' : '' }, h('th', { class: 'stick', scope: 'row' }, h('span', { class: 'min', text: x.name }), h('span', { class: 'mihow', text: x.how === 'rule' ? '覚えた' : x.how === 'same' ? '同じ名前' : x.how === 'part' ? '名前の一部' : '' }), sel));
+      x.cells.forEach(function (c, i) {
+        var t = c.ask ? '?' : c.v === '出' ? (typeof c.start === 'number' ? hc(c.start) : '出') : c.v ? c.v.charAt(0) : '';
+        tr.appendChild(h('td', { class: (c.ask ? 'rq' : c.v === '出' ? 'rw' : c.v ? 'ro' : '') + (ds[i].d >= 5 ? ' we' : ''), title: c.ask ? '「' + c.ask + '」（読み方を選ぶ）' : '', text: t }));
+      });
+      tr.appendChild(h('td', { class: 'num', text: String(x.work) }));
+      tr.appendChild(h('td', { class: 'num' + (x.ah !== null && x.ah !== x.work && x.pid ? ' bad' : ''), text: x.ah === null ? '' : String(x.ah) }));
+      tb.appendChild(tr);
+    });
+    return h('div', { class: 'mirt' }, h('table', { class: 'mt mtab mird', 'aria-label': '読んだ表' }, h('thead', null, hr), tb));
+  }
+  async function doImport() {
+    var I = A.imp, cur = I && impCurrent();
+    if (!cur || cur.block.length || !cur.rows || I.busy) return;
+    var code = A.code, month = cur.month, dept = I.dept, t0 = performance.now();
+    I.busy = true; I.err = ''; renderImp();
+    try {
+      await flush(); await flushPlan();
+      if (!A.mon || A.mon.code !== code || A.mon.month !== month) { A.month = month; A.monSel = null; A.monP = ''; await loadMonth(true); }
+      if (!A.mon || A.mon.code !== code || A.mon.month !== month) throw new Error(monLabel(month) + 'の月の表を読めませんでした。もう一度押してください');
+      var prev = {}; A.mon.plan.forEach(function (r) { if (r.dept === dept) prev[r.pid] = r.days; });
+      var r = await callGAS('saveMonth', { store: code, month: month, dept: dept, opId: rid('i'), rows: cur.rows, rule: cur.rule });
+      planApply({ code: code, month: month, dept: dept }, r);
+      var keepR = r.rule || (A.S.store.demo ? cur.rule : null);   // 見本の店は窓口に覚えない（この画面の間だけ覚える）
+      if (keepR) { if (!A.rules || A.rules.code !== code) A.rules = { code: code, v: {} }; A.rules.v[dept] = keepR; }
+      I.names = {}; I.words = {}; I.num = '';   // 店×部門の読み方として覚えた
+      var dates = C.monthDates(month);
+      I.res = { code: code, month: month, dept: dept, n: cur.rows.length, cnt: cur.cnt, added: r.added, removed: r.removed, kept: r.kept,
+        undo: cur.rows.map(function (x) { var set = {}; dates.forEach(function (d) { set[d.date] = (prev[x.pid] || {})[d.date] || ''; }); return { pid: x.pid, set: set }; }) };
+      if (A.dept !== dept) { A.dept = dept; savePref(); renderDeptSel(); }
+      A.month = month; A.monSel = null; A.monP = '';
+      drawMonth();
+      mark('月の表を取り込む', performance.now() - t0);
+    } catch (e) { I.err = '取り込めませんでした: ' + e.message; }
+    finally { I.busy = false; if (A.imp === I) renderImp(); }
+  }
+  /** 取り込んだ結果と「戻す」 */
+  function impResult() {
+    var I = A.imp, R = I.res;
+    var txt = R.undone ? monLabel(R.month) + '・' + deptName(R.dept) + 'を、取り込む前の月の表に戻しました。'
+      : '取り込みました: ' + monLabel(R.month) + '・' + deptName(R.dept) + ' ' + R.n + ' 人（出勤 ' + R.cnt['出'] + '・公休 ' + R.cnt['公休'] + '・有休 ' + R.cnt['有休'] + '）。帯を置いた ' + R.added + '・外した ' + R.removed + (R.kept ? '・休みの日に手で置いた帯 ' + R.kept + '（週の表で消せます）' : '') + '。';
+    return h('div', { class: 'mires', role: 'status' }, h('span', { text: txt }),
+      R.undone ? null : h('button', { type: 'button', class: 'btn sm', id: 'impUndo', disabled: I.busy, text: I.busy ? '戻しています…' : '取り込みを戻す', onclick: impUndo }),
+      h('button', { type: 'button', class: 'btn sm', text: 'ほかの月・部門を取り込む', onclick: function () { I.res = null; renderImp(); } }));
+  }
+  async function impUndo() {
+    var I = A.imp, R = I && I.res; if (!R || R.undone || I.busy) return;
+    I.busy = true; renderImp();
+    try {
+      await flush(); await flushPlan();
+      var r = await callGAS('saveMonth', { store: R.code, month: R.month, dept: R.dept, opId: rid('u'), rows: R.undo });
+      planApply({ code: R.code, month: R.month, dept: R.dept }, r);
+      R.undone = true;
+      drawMonth();
+    } catch (e) { I.err = '戻せませんでした: ' + e.message; }
+    finally { I.busy = false; if (A.imp === I) renderImp(); }
+  }
+  $('monImpBtn').addEventListener('click', function () { if (A.imp) closeImp(); else openImp(); });
 
   // ================================================================ 帯を押した行のすぐ下の「直す欄」（キーボード・タッチの道もここ）
   function timeSelect(val, lo, hi, onch, label) {
@@ -1876,9 +2294,9 @@
   }
   function nowHm() { var d = new Date(); return d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2); }
   async function flushAll() { await flush(); await flushMasters(); }
-  window.addEventListener('pagehide', function () { if (Object.keys(A.dirty).length) flush({ keepalive: true }); });
-  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { flush({ keepalive: true }); flushMasters(); } });
-  window.addEventListener('beforeunload', function (e) { if (Object.keys(A.dirty).length || A.saving || Object.keys(A.mdirty).length) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('pagehide', function () { if (Object.keys(A.dirty).length) flush({ keepalive: true }); if (Object.keys(A.pq).length) flushPlan({ keepalive: true }); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { flush({ keepalive: true }); flushMasters(); flushPlan({ keepalive: true }); } });
+  window.addEventListener('beforeunload', function (e) { if (Object.keys(A.dirty).length || A.saving || Object.keys(A.mdirty).length || Object.keys(A.pq).length || A.psaving) { e.preventDefault(); e.returnValue = ''; } });
   // ほかの人が先に直した日（上書きしないで選ばせる）
   function showNotice(msg, acts) { var n = $('notice'); clear(n); n.removeAttribute('data-k'); n.appendChild(h('div', { text: msg })); if (acts) n.appendChild(h('div', { class: 'row' }, acts.map(function (a) { return h('button', { type: 'button', class: 'btn sm' + (a.pri ? ' pri' : ''), text: a.label, onclick: a.fn }); }))); n.hidden = false; }
   function renderNotice() {
@@ -2424,7 +2842,7 @@
   qEl.addEventListener('blur', function () { setTimeout(closeRes, 150); });
 
   // ================================================================ 利用ガイド（本文は窓口から・決まったタグと属性だけ残す・見たい所へ飛ぶ）
-  var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'shift-copy': ['shift', 'copyBtn'], 'post': ['post', 'postWrap'], 'org': ['store', 'card-org'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'], 'month': ['month', 'monWrap'] };
+  var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'shift-copy': ['shift', 'copyBtn'], 'post': ['post', 'postWrap'], 'org': ['store', 'card-org'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'], 'month': ['month', 'monWrap'], 'month-import': ['month', 'monImpBtn', 'monBand'] };
   var ALLOW = { SECTION: ['id', 'data-role'], H3: ['id'], H4: [], P: ['class'], UL: [], OL: [], LI: [], B: [], STRONG: [], EM: [], SPAN: ['class'], DIV: ['class'], FIGURE: ['class'], FIGCAPTION: [], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], KBD: [], SMALL: [], BR: [], BUTTON: ['type', 'class', 'data-go'], IMG: ['src', 'alt', 'width', 'height'] };
   // 属性ごとの決まり（無い属性は英数字と - _ 空白の 60 字まで）。画像は公開の写しの guide/ の webp だけ（外のアドレス・data: は出さない）
   var ATTR_OK = { 'data-go': function (v) { return Object.prototype.hasOwnProperty.call(GOES, v); }, type: function (v) { return v === 'button'; }, src: function (v) { return /^guide\/[a-z0-9_-]{1,40}\.webp$/.test(v); }, alt: function (v) { return v.length <= 120 && !/[\u0000-\u001f<>]/.test(v); }, width: function (v) { return /^\d{1,4}$/.test(v); }, height: function (v) { return /^\d{1,4}$/.test(v); } };
@@ -2478,7 +2896,8 @@
     $('gd').close();
     A.fromGuide = guideAt;
     if (A.screen !== g[0]) showScreen(g[0]); else pushHist();
-    var el = $(g[1]); if (el) { el.scrollIntoView({ block: 'center', behavior: 'instant' }); flash(el); }
+    var el = $(g[1]); if (el && el.hidden && g[2]) el = $(g[2]);   // 押せない人・読み込み前は、入る帯へ
+    if (el) { el.scrollIntoView({ block: 'center', behavior: 'instant' }); flash(el); }
     $('toGuide').hidden = false;
   });
   $('guideBtn').addEventListener('click', function () { openGuide(); });
