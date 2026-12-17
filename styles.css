@@ -249,6 +249,7 @@ table.grid tbody td.lane.msg{padding:12px;height:auto;color:var(--muted);}
 .nfh{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-bottom:6px;}
 .nfh .sh3{margin:0;}
 .nfh .auto{background:var(--accentBg);color:#0b3d75;border:1px solid var(--accent);border-radius:999px;padding:1px 10px;font-size:13px;font-weight:700;}
+.nfh .posup{font-size:13px;color:var(--muted);}
 .nfh .nfn{color:var(--muted);font-size:13px;}
 .nfw{overflow-x:auto;}
 table.nft{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:13px;font-variant-numeric:tabular-nums;}
@@ -383,7 +384,7 @@ dialog.guide::backdrop{background:rgba(15,23,42,.45);}
   nav.side.open{display:block;}
   main#main{padding:8px 8px 20px;}
   .acts{margin-left:0;}
-  .gridwrap{max-height:calc(100vh - var(--hh) - 16px);}   /* 表の中で縦にも送る＝時刻の見出しが上に残る */
+  .gridwrap{max-height:calc(100vh - var(--hh) - 16px);max-height:calc(100dvh - var(--hh) - 16px);}   /* 表の中で縦にも送る＝時刻の見出しが上に残る。dvh＝電話の見えている高さ（アドレスの帯を除く） */
   .pn .grip{display:none;}
   .pt .av{display:none;}
   .dp{left:0;max-width:calc(100vw - 30px);}
@@ -418,3 +419,71 @@ table.mt td.rowact{display:flex;gap:6px;align-items:center;}
 .pick .pk-foot .r{display:flex;align-items:center;gap:6px;}
 .pick .pk-foot select{border:1px solid var(--line);border-radius:6px;padding:3px 6px;}
 .pick .pk-foot .err{display:block;color:var(--short);font-size:12.5px;min-height:1em;}
+
+/* ---- 0.2.0 部門・写す・持ち場の表 ---- */
+.dline{margin:0 0 8px;}
+select.deptsel{min-width:9em;}
+table.grid tbody tr th.lc{box-shadow:inset 4px 0 0 var(--dc,transparent);}
+table.grid tbody tr.dstart > *{border-top:2px solid var(--dc,#94a3b8);}
+table.grid tbody tr.dstart th.lc::before{content:attr(data-dn);display:block;font-size:12px;font-weight:700;color:var(--fg);margin:-2px 0 2px;}
+table.grid tbody tr.lock th.lc{background:#f8fafc;}
+.bar.lk{cursor:default;opacity:.62;}
+.bar .lb .mk{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;background:#fff;color:#0f172a;font-size:11.5px;font-weight:700;line-height:1.35;}
+.sw.dsw{width:10px;height:14px;border-radius:3px;}
+.tlead{font-weight:700;}
+.ckl{display:inline-flex;align-items:center;gap:2px;margin-right:10px;min-height:28px;}
+.lockrow{background:#f8fafc;color:#64748b;}
+.lockrow th.stick{background:#f8fafc;}
+input.nos{width:7em;}
+.cwrap{position:relative;display:inline-block;}
+.cmenu{position:absolute;right:0;top:calc(100% + 4px);z-index:60;min-width:250px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.18);padding:4px;display:flex;flex-direction:column;}
+.cmenu[hidden]{display:none;}
+.cmenu button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;border:0;background:none;text-align:left;padding:7px 10px;border-radius:8px;cursor:pointer;min-height:40px;font:inherit;color:var(--fg);}
+.cmenu button:hover,.cmenu button:focus-visible{background:var(--accentBg);outline:none;}
+.cmenu button[disabled]{color:#94a3b8;cursor:default;background:none;}
+.cmenu button small{font-size:12.5px;color:var(--muted);}
+.cmenu button[data-k="save"]{border-top:1px solid var(--border);border-radius:0 0 8px 8px;}
+.crep{border-color:#93c5fd;background:#eff6ff;}
+.crep .ch{margin-bottom:2px;}
+.crep .cl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:3px;}
+.crep .ck{font-weight:700;min-width:11em;}
+.crep .it{padding:1px 6px;border-radius:6px;background:#fff;border:1px solid var(--border);}
+.crep .lnk{border:1px solid #93c5fd;background:#fff;color:#1e40af;border-radius:6px;padding:2px 8px;cursor:pointer;font:inherit;min-height:26px;}
+.crep .lnk:hover{background:#dbeafe;}
+.ptitle{font-size:15px;font-weight:400;color:var(--muted);margin-left:8px;}
+.pchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}
+.pchip{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 10px 5px 14px;cursor:grab;touch-action:none;user-select:none;font:inherit;font-weight:700;min-height:32px;}
+.pchip[aria-pressed="true"]{outline:3px solid #f59e0b;outline-offset:1px;}
+.pghost{position:fixed;z-index:90;pointer-events:none;background:#0f172a;color:#fff;border-radius:7px;padding:3px 9px;font-weight:700;font-size:14px;box-shadow:0 6px 18px rgba(15,23,42,.35);}
+body.pdrag,body.pdrag *{cursor:grabbing !important;}
+table.ptab{table-layout:fixed;min-width:0;}
+table.ptab th.stick{width:9.5em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+table.ptab thead th{text-align:center;font-size:12.5px;padding:3px 2px;}
+table.ptab thead th.hh{color:#94a3b8;font-weight:400;}
+table.ptab td{width:4.6em;font-size:13px;white-space:normal;line-height:1.25;padding:3px 3px;border-left:1px solid var(--border);vertical-align:top;cursor:default;height:30px;}
+table.ptab td.closed{background:#f1f5f9;}
+table.ptab td.many{background:#fff7ed;}
+table.ptab td.drop{outline:3px dashed #f59e0b;outline-offset:-3px;background:#fef3c7;}
+table.ptab tr.pg th{background:var(--bg2);font-weight:700;padding-left:12px;text-align:left;}
+table.ptab .sw{display:inline-block;width:10px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;}
+@media print{
+  @page{size:A4 landscape;margin:8mm;}
+  body.pr #top,body.pr #side,body.pr #postBand,body.pr #demoBar,body.pr #toast,body.pr #loading{display:none !important;}
+  body.pr .shell{display:block !important;padding-top:0 !important;min-height:0 !important;}
+  body.pr main,body.pr #main{margin:0 !important;padding:0 !important;max-width:none !important;}
+  body.pr .ptw{max-height:none !important;overflow:visible !important;border:0;}
+  body.pr table.ptab{width:100%;font-size:8pt;}
+  body.pr table.ptab th.stick{position:static;width:24mm;}
+  body.pr table.ptab thead th{position:static;font-size:7pt;}
+  body.pr table.ptab td{font-size:7.5pt;height:auto;padding:1px 2px;}
+  body.pr #h-post{font-size:12pt;margin:0 0 2mm;}
+  body.pr footer.ai{font-size:7pt;}
+}
+
+/* ---- ミツバチ（共通の待ちの部品）: 画面の色を借りる・幕 ---- */
+:root{--mb-surface:#fff;--mb-ink:var(--fg);--mb-muted:var(--muted);--mb-line:var(--line);}
+.mbveil{position:fixed;inset:0;z-index:95;display:flex;align-items:center;justify-content:center;background:rgba(248,250,252,.55);}
+.mbveil[hidden]{display:none;}
+.mbpick{margin:8px 10px 0;font-size:13px;}
+#notice .mb-err{margin:0;}
+#postLead{max-width:46em;}
