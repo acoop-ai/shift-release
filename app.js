@@ -1,4 +1,4 @@
-// 【ヒトトキ】業務シフト管理 段1 の画面（shift-web-0.1.4）: レジチーフが、店×週・15分きざみのシフトを作って直す。
+// 【ヒトトキ】業務シフト管理 段1 の画面（shift-web-0.1.5）: レジチーフが、店×週・15分きざみのシフトを作って直す。
 //   1 シフトを作る: 上に時間の軸と、作業ごとの「必要／入る／差」（足りない＝赤の −・余る＝青の ＋）。左に人（契約・日と週の合計・入れる時間）。
 //     人の「置く」をつかんでタイムラインへ離す＝その人の契約の長さの帯（休憩は決まりで入る）。帯はドラッグで動かす（時刻・人の行・上の曜日の札へ＝その日へ）。
 //     時間を変える＝帯の左右の端をつまむ（15分の目・30分より短くしない）か、直す欄で時刻を選ぶ。変えたら、帯と人の行に契約との差（短い＝灰の −・残業＝赤の ＋）。
@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.1.4'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.1.5'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -378,18 +378,18 @@
   function viewRows() {
     var ts = activeTasks(), reg = C.regTask(ts), rows = [];
     var share = ts.filter(function (t) { return C.modeOf(t) === 'share'; });
-    if (A.view === 'reg') { if (reg) rows.push([reg, 'need'], [reg, 'cov'], [reg, 'df']); share.forEach(function (t) { rows.push([t, 'cd']); }); }
-    else if (A.view === 'all') { rows.push([SUM, 'sum']); ts.forEach(function (t) { rows.push([t, 'cd']); }); }
+    if (A.view === 'reg') { if (reg) rows.push([reg, 'cd']); share.forEach(function (t) { rows.push([t, 'sh']); }); }
+    else if (A.view === 'all') { rows.push([SUM, 'sum']); ts.forEach(function (t) { rows.push([t, C.modeOf(t) === 'share' ? 'sh' : 'c1']); }); }
     else { rows.push([SUM, 'need'], [SUM, 'cov'], [SUM, 'df']); ts.forEach(function (t) { rows.push([t, 'need'], [t, 'cov'], [t, 'df']); }); }
     return rows;
   }
-  var KLABEL = { need: '必要', cov: '入る', df: '差' };
-  /** 見出しの左の字: 1行の行は「必要・入る・差」。2行・3行の行は、ますの段と同じ高さに段の名前を積む */
+  var KLABEL = { need: '必要', cov: '入る', df: '差', c1: '入る', sh: 'レジの余り' };
+  /** 見出しの左の字: 1行の行は「必要・入る・差」など。2行の行は、ますの段と同じ高さに段の名前を積む */
   function rowKey(task, k) {
     var share = task !== SUM && C.modeOf(task) === 'share', reg = task !== SUM && task.kind === 'reg';
-    if (k === 'cd') return h('span', { class: 'kk st2' }, h('span', { text: '入る' }), h('span', { text: share ? '受け' : reg ? '差・＋は応援' : '差' }));
-    if (k === 'sum') return h('span', { class: 'kk st3' }, h('span', { text: '入る' }), h('span', { text: '必要' }), h('span', { text: '差' }));
-    return h('span', { class: 'kk', text: share && k === 'need' ? '受けたい' : share && k === 'df' ? '受け' : KLABEL[k] });
+    if (k === 'cd') return h('span', { class: 'kk st2' }, h('span', { text: '入る' }), h('span', { text: reg ? '差・＋は応援' : '差' }));
+    if (k === 'sum') return h('span', { class: 'kk st2' }, h('span', { text: '入る' }), h('span', { text: '差' }));
+    return h('span', { class: 'kk', text: share && k === 'need' ? '受けたい' : share && k === 'df' ? KLABEL.sh : KLABEL[k] });
   }
   function renderHead() {
     var head = $('ghead'); clear(head);
@@ -399,12 +399,12 @@
     head.appendChild(axr);
     A.strip = {};
     viewRows().forEach(function (r) {
-      var task = r[0], k = r[1], named = k === 'df' || k === 'need' || k === 'cd' || k === 'sum';
+      var task = r[0], k = r[1], named = k === 'df' || k === 'need' || k === 'cd' || k === 'sum' || k === 'c1' || k === 'sh';
       var share = task !== SUM && C.modeOf(task) === 'share';
       var nm = task === SUM ? h('b', { class: 'snm', text: '合計' }) : [h('span', { class: 'sw', style: { background: task.color } }), h('span', { class: 'tn', text: task.name, title: task.name + (share ? '（兼務＝人を置かず、レジの余りで受ける）' : '') }), share ? h('span', { class: 'shtag', text: '兼務' }) : null];
       var th = h('th', { class: 'lc', scope: 'row' }, h('div', { class: 'ndl' }, named ? nm : '', rowKey(task, k)));
-      var lines = k === 'cd' ? 2 : k === 'sum' ? 3 : 1;
-      var strip = h('div', { class: 'strip' + (k === 'df' ? ' df' : k === 'cd' ? ' cd' : k === 'sum' ? ' sum' : ''), style: { gridTemplateColumns: 'repeat(' + n + ',' + w + 'px)' } });
+      var lines = k === 'cd' || k === 'sum' ? 2 : 1;
+      var strip = h('div', { class: 'strip' + (k === 'df' || k === 'c1' || k === 'sh' ? ' ' + k : k === 'cd' ? ' cd' : k === 'sum' ? ' sum' : ''), style: { gridTemplateColumns: 'repeat(' + n + ',' + w + 'px)' } });
       var cells = [];
       for (var t2 = A.t0; t2 < A.t1; t2++) {
         var sp = h('span', { class: (t2 % 4 === 0 ? 'h0' : '') + (t2 < st.open || t2 >= st.close ? ' closed' : '') });
@@ -477,9 +477,10 @@
     lg.appendChild(h('li', null, h('span', { class: 'bd less', text: '−1.0h' }), ' 契約より短い'));
     lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '−1' }), ' 足りない'));
     lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '+1' }), ' 余る（レジの余りは、サービスカウンター・品出し・前出しの応援に回せる）'));
+    if (A.view === 'all') lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '2' }), h('span', { class: 'lg-o', text: '2' }), ' 作業の行＝入る人数（地の色＝足りない／余る）'));
     if (activeTasks().some(function (t) { return C.modeOf(t) === 'share'; })) {
-      lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '○' }), ' 兼務の作業をレジの余りで受けられる'));
-      lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '✕' }), ' 受けられない（レジに余りがない）'));
+      lg.appendChild(h('li', null, h('span', { class: 'lg-o', text: '1' }), ' 兼務の作業＝レジの余りの人数'));
+      lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '✕' }), ' レジに余りがない（レジの人で受ける）'));
     }
   }
 
@@ -510,8 +511,15 @@
   }
   /**
    * 見出しの数を入れる（ドラッグの1コマごとにも通る＝字と印だけを替える）。
-   * 差＝入る−必要（−＝足りない・＋＝余り。レジの余りは応援に回せる）。兼務の作業は差の代わりに「受け」（○＝レジの余りで受けられる・✕＝受けられない）。
+   * 差＝入る−必要（−＝足りない・＋＝余り。レジの余りは応援に回せる）。作業ごとの1段の行は入る人数だけ（足りない・余りは地の色）。
+   * 兼務の作業は差の代わりに、受けられる人数（その作業に入る人＋レジの余り）。0 なら ✕＝レジの人で受ける。
    */
+  function shareLeft(nd, cov, tid) {
+    var w = (nd.want || {})[tid]; if (!w) return null;
+    var reg = C.regTask(A.ctx.tasks), rn = reg ? (nd.by[reg.id] || []) : [], rc = reg ? (cov[reg.id] || []) : [], own = cov[tid] || [], out = [];
+    for (var i = 0; i < nd.n; i++) out.push(w[i] ? { v: (own[i] || 0) + Math.max(0, (rc[i] || 0) - (rn[i] || 0)), w: w[i] } : null);
+    return out;
+  }
   function updateStrip(nd, cov) {
     var st = A.ctx.store, ts = activeTasks(), tot = null;
     if (A.strip.__sum) {   // 合計＝全部の作業（使う物）の入る人数と必要（兼務の作業の受けたい人数は必要に入れない）
@@ -521,22 +529,25 @@
     Object.keys(A.strip).forEach(function (tid) {
       var s = A.strip[tid], isSum = tid === SUM.id, task = isSum ? null : taskOf(tid), share = !!task && C.modeOf(task) === 'share';
       var need = isSum ? tot.need : share ? ((nd.want || {})[tid] || []) : (nd.by[tid] || []), c = isSum ? tot.cov : (cov[tid] || []);
-      var ok = share ? C.shareOk(nd, cov, A.ctx, tid) : null;
+      var left = share ? shareLeft(nd, cov, tid) : null;
       for (var t = A.t0; t < A.t1; t++) {
         var i = t - A.t0, k = t - nd.t0, inDay = k >= 0 && k < nd.n, open = t >= st.open && t < st.close;
         var nv = open && inDay ? (need[k] || 0) : 0, cv = inDay ? (c[k] || 0) : 0, x = cv - nv, dt, dc;
-        if (share) { var o = ok && inDay ? ok[k] : null; dt = !open || o === null ? '' : o ? '○' : '✕'; dc = !open || o === null ? '' : o ? 'ok' : 's'; }
+        if (share) { var o = left && inDay ? left[k] : null; dt = !open || !o ? '' : o.v ? String(o.v) : '✕'; dc = !open || !o ? '' : o.v >= o.w ? 'ok' : 's'; }
         else { dt = !open || x === 0 ? '' : (x < 0 ? '−' + (-x) : '+' + x); dc = !open || x === 0 ? '' : x <= -2 ? 's2' : x < 0 ? 's' : 'o'; }
         if (s.need) setCell(s.need[i], nv ? String(nv) : '', share ? 'sh' : '');
         if (s.cov) setCell(s.cov[i], cv ? String(cv) : '', '');
         if (s.df) setCell(s.df[i], dt, dc);
         if (s.cd) setLines(s.cd[i], [cv ? String(cv) : '', dt], dc);
-        if (s.sum) setLines(s.sum[i], [open && cv ? String(cv) : '', nv ? String(nv) : '', dt], dc);
+        if (s.sum) setLines(s.sum[i], [open && cv ? String(cv) : '', dt], dc);
+        if (s.c1) setCell(s.c1[i], cv ? String(cv) : '', dc, dc ? (x < 0 ? (-x) + '人足りない' : x + '人余る') : '');   // 数字は入るだけ・足りない／余るは地の色（押さえると字）
+        if (s.sh) setCell(s.sh[i], dt, dc);
       }
     });
   }
-  function setCell(sp, txt, cls) {
+  function setCell(sp, txt, cls, tip) {
     if (sp.textContent !== txt) sp.textContent = txt;
+    if (tip !== undefined && sp.title !== tip) sp.title = tip;
     var base = sp._base; if (base === undefined) base = sp._base = sp.className;
     var c = base + (cls ? ' ' + cls : '');
     if (sp.className !== c) sp.className = c;
@@ -661,6 +672,7 @@
     var th0 = performance.now(); renderHead(); mark('見出しを描く', performance.now() - th0);
     A.headKey = [A.lc, A.w, A.t0, A.t1, A.view, A.ctx.store.open, A.ctx.store.close, JSON.stringify(activeTasks())].join('|');
     updateStrip(A.need[A.day], C.coverDay(A.W.days[A.day], A.ctx));
+    renderLegend();   // 凡例は見る形で替わる（作業の行の色は「合計と作業ごと」だけ）
     mark('描く', performance.now() - t0p);
   }
   $('propose').addEventListener('click', function () {

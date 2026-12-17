@@ -136,17 +136,21 @@ table.grid thead tr.axis th.lc{padding:0 8px;color:var(--muted);font-weight:700;
 .strip.df span.o{background:var(--overBg);color:var(--over);}
 .strip span.closed{background:repeating-linear-gradient(135deg,#f8fafc 0 4px,#eef2f7 4px 8px);}
 /* 段のあるます（0.1.4）: 上＝入る人数（太い字）・下＝差（−足りない＝赤の仲間・＋余り＝青）。合計の行は 入る・必要・差 の3段。左の字の段と同じ高さにそろえる */
-.strip.cd{height:30px;} .strip.sum{height:42px;}
+.strip.cd{height:30px;} .strip.sum{height:30px;}
 .strip.cd span,.strip.sum span{display:flex;flex-direction:column;justify-content:center;align-items:center;line-height:13px;letter-spacing:-.3px;}
 .strip.cd span b,.strip.sum span b{font-size:11px;font-weight:700;color:var(--fg);min-height:13px;}
 .strip.cd span i,.strip.sum span i{font-style:normal;font-size:10px;min-height:13px;}
-.strip.sum span i:first-of-type{color:var(--muted);}
 .strip.cd span.s,.strip.sum span.s{background:var(--shortBg);} .strip.cd span.s i,.strip.sum span.s i:last-child{color:var(--short);font-weight:700;}
 .strip.cd span.s2,.strip.sum span.s2{background:var(--shortBg2);} .strip.cd span.s2 i,.strip.sum span.s2 i:last-child{color:#7f1d1d;font-weight:800;}
 .strip.cd span.o,.strip.sum span.o{background:var(--overBg);} .strip.cd span.o i,.strip.sum span.o i:last-child{color:var(--over);font-weight:700;}
-.strip.cd span.ok i,.strip.df span.ok{color:var(--over);font-weight:700;}
 .strip span.sh{color:var(--muted);font-style:italic;}
-.nd.cdrow .ndl{height:30px;} .nd.sumrow .ndl{height:42px;}
+/* 0.1.5 作業ごとの1段（入る人数・足りない／余るは地の色）・兼務（レジの余りの人数／✕） */
+.strip.c1 span.s,.strip.sh span.s{background:var(--shortBg);color:var(--short);font-weight:700;}
+.strip.c1 span.s2{background:var(--shortBg2);color:#7f1d1d;font-weight:800;}
+.strip.c1 span.o{background:var(--overBg);color:var(--over);}
+.strip.sh span.ok,.strip.df span.ok{background:var(--overBg);color:var(--over);font-weight:700;}
+.legend .lg-s + .lg-o{margin-left:2px;}
+.nd.cdrow .ndl{height:30px;} .nd.sumrow .ndl{height:30px;}
 .ndl .tn{overflow:hidden;text-overflow:ellipsis;min-width:0;}
 .ndl .snm{font-weight:700;}
 .ndl .shtag{flex:none;font-size:10px;padding:0 4px;border-radius:4px;background:var(--bg2);color:var(--muted);border:1px solid var(--line);}
