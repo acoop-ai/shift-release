@@ -8,7 +8,7 @@
 <title>【ヒトトキ】業務シフト管理</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="mitsubachi.css?v=0.4.1">
-<link rel="stylesheet" href="styles.css?v=0.2.0">
+<link rel="stylesheet" href="styles.css?v=0.2.1">
 </head>
 <body>
 <header class="top" id="top">
@@ -32,7 +32,7 @@
 </header>
 
 <div class="shell">
-  <nav class="side" id="side" aria-label="画面の目次">
+  <nav class="side nolist" id="side" aria-label="画面の目次">
     <h2>画面</h2>
     <div class="tree" id="tree"></div>
     <h2 id="partsH">この画面の中</h2>
@@ -54,7 +54,6 @@
       <p class="err" id="loginErr" role="alert"></p>
     </section>
     <div class="demobar" id="demoBar" hidden role="note"><b>見本の店（架空）</b><span>会社の人みんなが見て、直せる店です。本物の名前・数は入れないでください。</span><button type="button" class="btn sm" id="demoReset" hidden>見本を元に戻す</button></div>
-    <p class="loading" id="loading" hidden><span class="spin" aria-hidden="true"></span><span id="loadingText">読み込み中…</span></p>
 
     <!-- 1 シフトを作る -->
     <section class="scr" id="scr-shift" hidden aria-labelledby="h-shift">
@@ -98,7 +97,25 @@
       <ul class="legend" id="legend" aria-label="色と印の見方"></ul>
     </section>
 
-    <!-- 2 持ち場の表（印刷） -->
+    <!-- 2 月の表（出勤の日・1人の月） -->
+    <section class="scr" id="scr-month" hidden aria-labelledby="h-month">
+      <h2 id="h-month" class="sh">月の表 <span class="ptitle" id="monTitle"></span></h2>
+      <div class="band" id="monBand">
+        <div class="brow">
+          <label class="fld dfld" hidden><span>部門</span><select class="deptsel" aria-label="部門"></select></label>
+          <div class="week" role="group" aria-label="月">
+            <button type="button" class="ib" id="mPrev" aria-label="前の月">◀</button>
+            <span class="wl" id="mLabel"></span>
+            <button type="button" class="ib" id="mNext" aria-label="次の月">▶</button>
+          </div>
+          <label class="fld"><span>人</span><select id="monWho" aria-label="人"></select></label>
+        </div>
+        <p class="tip" id="monLead"></p>
+      </div>
+      <div class="tw mtw" id="monWrap"></div>
+    </section>
+
+    <!-- 3 持ち場の表（印刷） -->
     <section class="scr" id="scr-post" hidden aria-labelledby="h-post">
       <h2 id="h-post" class="sh">持ち場の表 <span class="ptitle" id="postTitle"></span></h2>
       <div class="band" id="postBand">
@@ -113,7 +130,7 @@
       <div class="tw ptw" id="postWrap"></div>
     </section>
 
-    <!-- 3 必要な人数（作業ごと） -->
+    <!-- 4 必要な人数（作業ごと） -->
     <section class="scr" id="scr-need" hidden aria-labelledby="h-need">
       <h2 id="h-need" class="sh">必要な人数（作業ごと）</h2>
       <div class="dline"><label class="fld dfld" hidden><span>部門</span><select class="deptsel" aria-label="部門"></select></label></div>
@@ -125,7 +142,7 @@
       <p class="err" id="needErr" role="alert"></p>
     </section>
 
-    <!-- 4 人と作業 -->
+    <!-- 5 人と作業 -->
     <section class="scr" id="scr-staff" hidden aria-labelledby="h-staff">
       <h2 id="h-staff" class="sh">人と作業</h2>
       <div class="dline"><label class="fld dfld" hidden><span>部門</span><select class="deptsel" aria-label="部門"></select></label></div>
@@ -140,14 +157,14 @@
       <p class="err" id="staffErr" role="alert"></p>
     </section>
 
-    <!-- 5 店と決まり -->
+    <!-- 6 店と決まり -->
     <section class="scr" id="scr-store" hidden aria-labelledby="h-store">
       <h2 id="h-store" class="sh">店と決まり</h2>
       <div id="storeForm"></div>
       <p class="err" id="storeErr" role="alert"></p>
     </section>
 
-    <!-- 6 記録 -->
+    <!-- 7 記録 -->
     <section class="scr" id="scr-log" hidden aria-labelledby="h-log">
       <h2 id="h-log" class="sh">記録（だれが・いつ・何を直したか）</h2>
       <div class="tw" id="logWrap"></div>

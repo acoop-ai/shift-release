@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.2.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.2.1）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.2.0';
+  var VERSION = 'shift-core-0.2.1';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -917,6 +917,33 @@
   function mondayOf(y, m, d) { var dt = new Date(Date.UTC(y, m - 1, d)); var k = (dt.getUTCDay() + 6) % 7; return addDays(dt.getUTCFullYear() + '-' + pad(dt.getUTCMonth() + 1) + '-' + pad(dt.getUTCDate()), -k); }
   function dayLabel(week, d) { var s = addDays(week, d).split('-'); return (+s[1]) + '/' + (+s[2]) + '（' + DAYS[d] + '）'; }
 
+  // ================================================================ 月（人×日の月の表・1人の月）。週の行（シフト）をそのまま読む＝週で塗った結果が月に出る
+  /** "2026-12" か */
+  function isMonth(s) { if (typeof s !== 'string' || !/^\d{4}-\d{2}$/.test(s)) return false; var y = +s.slice(0, 4), m = +s.slice(5, 7); return y >= 2000 && y <= 2100 && m >= 1 && m <= 12; }
+  function addMonths(month, k) { var y = +month.slice(0, 4), m = +month.slice(5, 7) - 1 + k; return (y + Math.floor(m / 12)) + '-' + pad(((m % 12) + 12) % 12 + 1); }
+  /** その日（"2026-12-03"）の月 */
+  function monthOfDate(date) { return String(date).slice(0, 7); }
+  /** その月の日の並び: [{ n: 日, date, week: その日の週の月曜, d: 0〜6（月〜日） }] */
+  function monthDates(month) {
+    var y = +month.slice(0, 4), m = +month.slice(5, 7), last = new Date(Date.UTC(y, m, 0)).getUTCDate(), out = [];
+    for (var i = 1; i <= last; i++) out.push({ n: i, date: month + '-' + pad(i), week: mondayOf(y, m, i), d: (new Date(Date.UTC(y, m - 1, i)).getUTCDay() + 6) % 7 });
+    return out;
+  }
+  /** その月の日が入る週（月曜）の並び（4〜6 週） */
+  function monthWeeks(month) { var seen = {}, out = []; monthDates(month).forEach(function (x) { if (!seen[x.week]) { seen[x.week] = 1; out.push(x.week); } }); return out; }
+  /** 1人の1日の帯 → { s, e, work, brk: [{ s, e }], parts: [{ t, no, s, e }]（持ち場ごと・続く物は1つに）} か null（入っていない日） */
+  function personDay(bars, st) {
+    var mine = (bars || []).filter(function (b) { return b.st === st; }).sort(function (a, b) { return a.s - b.s; });
+    if (!mine.length) return null;
+    var out = { s: mine[0].s, e: 0, work: 0, brk: [], parts: [] };
+    mine.forEach(function (b) {
+      out.e = Math.max(out.e, b.e); out.work += workOf(b);
+      if (b.bl) out.brk.push({ s: b.b, e: b.b + b.bl });
+      (b.segs || []).forEach(function (g) { var l = out.parts[out.parts.length - 1]; if (l && l.t === g.t && (l.no || 0) === (g.no || 0) && l.e === g.s) l.e = g.e; else out.parts.push({ t: g.t, no: g.no || 0, s: g.s, e: g.e }); });
+    });
+    return out;
+  }
+
   root.ShiftCore = {
     VERSION: VERSION, DAYS: DAYS, CLS: CLS, KINDS: KINDS, COLORS: COLORS, DEFAULT_PARAMS: DEFAULT_PARAMS, ID_RE: ID_RE,
     DEPT_COLORS: DEPT_COLORS, DEFAULT_ORG: DEFAULT_ORG, MARK_LEAD: MARK_LEAD, defaultPosts: defaultPosts, defaultTasks: defaultTasks,
@@ -930,7 +957,7 @@
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
-    isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId
+    isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.ShiftCore;
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

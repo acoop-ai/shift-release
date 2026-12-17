@@ -484,6 +484,65 @@ table.ptab .sw{display:inline-block;width:10px;height:12px;border-radius:3px;mar
 :root{--mb-surface:#fff;--mb-ink:var(--fg);--mb-muted:var(--muted);--mb-line:var(--line);}
 .mbveil{position:fixed;inset:0;z-index:95;display:flex;align-items:center;justify-content:center;background:rgba(248,250,252,.55);}
 .mbveil[hidden]{display:none;}
+/* 幕の真ん中のカード1枚: 地・枠・影を付ける（地が無いと、待ちの字が下の表に重なって読めない＝0.2.0 の PO の写真） */
+.mbveil .mb-wait,.mbveil .mb-err,.mbveil .vcard{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 30px rgba(15,23,42,.14);max-width:min(480px,calc(100vw - 32px));box-sizing:border-box;}
+.mbveil .vcard{margin:0;padding:14px 20px;font-weight:700;}
+nav.side.nolist h2{display:none;}
 .mbpick{margin:8px 10px 0;font-size:13px;}
 #notice .mb-err{margin:0;}
 #postLead{max-width:46em;}
+
+/* 2 月の表（人×日の出勤・1人の月）0.2.1 */
+table.mtab{table-layout:auto;min-width:0;}
+table.mtab th.stick{min-width:7em;max-width:10em;}
+table.mtab .pn1{border:0;background:none;padding:2px;font:inherit;font-weight:700;color:#0b3d75;cursor:pointer;text-decoration:underline;text-underline-offset:3px;max-width:9.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;text-align:left;}
+table.mtab thead th.dd{padding:0;text-align:center;}
+table.mtab .dh{border:0;background:none;cursor:pointer;display:flex;flex-direction:column;align-items:center;width:100%;padding:2px 1px;font:inherit;color:inherit;line-height:1.15;}
+table.mtab .dh:hover{background:#dbeafe;}
+table.mtab .dh b{font-size:13.5px;} table.mtab .dh i{font-style:normal;font-size:12px;color:var(--muted);}
+table.mtab th.sat .dh b,table.mtab th.sat .dh i{color:#1d4ed8;} table.mtab th.sun .dh b,table.mtab th.sun .dh i{color:#b91c1c;}
+table.mtab td{padding:0;border-left:1px solid var(--border);text-align:center;}
+table.mtab td.we{background:#f8fafc;}
+table.mtab .mc{border:0;background:none;width:100%;min-width:2.6em;height:36px;padding:1px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;font:inherit;line-height:1.1;color:var(--fg);}
+table.mtab td.w .mc{background:var(--accentBg);}
+table.mtab .mc b{font-size:12.5px;font-weight:700;color:#0b3d75;} table.mtab .mc i{font-style:normal;font-size:12.5px;color:#334155;}
+table.mtab .mc:hover{background:#dbeafe;}
+table.mtab td.on .mc{outline:3px solid var(--accent);outline-offset:-3px;}
+table.mtab td.num{padding:2px 6px;text-align:right;font-variant-numeric:tabular-nums;font-size:13.5px;}
+table.mtab tr.tot th,table.mtab tr.tot td{background:var(--bg2);font-weight:700;border-top:2px solid var(--line);}
+table.mtab tr.pg th{background:var(--bg2);font-weight:700;padding-left:12px;text-align:left;}
+table.mtab tr.mdet td{text-align:left;background:#fbfdff;padding:8px 10px;white-space:normal;border-bottom:2px solid var(--accent);}
+.mdp .info{font-size:14.5px;margin-bottom:6px;}
+.mdp .row{display:flex;gap:6px;flex-wrap:wrap;}
+.mtlw{display:flex;align-items:center;gap:6px;max-width:720px;margin:4px 0 6px;}
+.mtlw .ax{font-size:12.5px;color:var(--muted);}
+.mtl{position:relative;display:block;flex:1;height:18px;background:var(--bg2);border-radius:4px;overflow:hidden;}
+.mtl.sm{height:8px;flex:none;width:100%;margin:2px 0;}
+.mtl .sg{position:absolute;top:0;bottom:0;}
+.mtl .bk{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(45deg,#fff 0 3px,#94a3b8 3px 6px);}
+.mparts{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;}
+.mparts .sw{display:inline-block;width:10px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px;}
+.mph{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 12px;background:#fff;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;}
+.mph .nm{font-size:17px;} .mph .dp1{color:var(--muted);font-size:14px;} .mph .sm1{font-weight:700;font-size:15px;}
+.mph .row{display:flex;gap:6px;margin-left:auto;}
+table.mcal{table-layout:fixed;min-width:640px;}
+table.mcal th{text-align:center;}
+table.mcal th.sat{color:#1d4ed8;} table.mcal th.sun{color:#b91c1c;}
+table.mcal td{padding:0;border-left:1px solid var(--border);vertical-align:top;}
+table.mcal td.we{background:#f8fafc;}
+table.mcal .cd{border:0;background:none;width:100%;min-height:80px;padding:4px 6px;text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:1px;font:inherit;color:inherit;}
+table.mcal .cd:hover{background:#dbeafe;}
+table.mcal td.w .cd{background:var(--accentBg);}
+table.mcal td.out .cd{color:#64748b;background:#fff;}
+table.mcal .dn{font-weight:700;font-size:14px;}
+table.mcal .tm{font-size:14px;font-weight:700;color:#0b3d75;}
+table.mcal td.out .tm{color:#64748b;}
+table.mcal .tk{font-size:13px;color:#334155;white-space:normal;}
+table.mcal .hr{font-size:13px;color:#475569;}
+table.mcal td.wk{padding:6px 8px;background:var(--bg2);vertical-align:middle;}
+table.mcal td.wk b{display:block;font-size:14px;margin-bottom:2px;}
+.btn.lk{margin-left:10px;}
+@media (max-width:760px){
+  table.mcal{min-width:0;} table.mcal .cd{min-height:60px;padding:2px 3px;} table.mcal .tk,table.mcal .hr{display:none;} table.mcal .tm{font-size:12px;}
+  table.mcal td.wk{padding:4px;} .mph .row{margin-left:0;}
+}
