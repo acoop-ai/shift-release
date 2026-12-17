@@ -8,7 +8,7 @@
 <title>【ヒトトキ】業務シフト管理</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="mitsubachi.css?v=0.4.1">
-<link rel="stylesheet" href="styles.css?v=0.2.1">
+<link rel="stylesheet" href="styles.css?v=0.2.3">
 </head>
 <body>
 <header class="top" id="top">
@@ -73,16 +73,17 @@
           <div class="seg" id="views" role="radiogroup" aria-label="見る形">
             <button type="button" role="radio" data-v="all">合計と作業ごと</button>
             <button type="button" role="radio" data-v="reg">レジだけ</button>
-            <button type="button" role="radio" data-v="each">必要・入る・差を分けて</button>
+            <button type="button" role="radio" data-v="each">必要・入る・差</button>
           </div>
+          <div class="totals" id="totals" aria-live="polite"></div>
           <div class="acts" id="acts">
             <button type="button" class="btn pri" id="propose">提案を出す</button>
-            <span class="cwrap"><button type="button" class="btn" id="copyBtn" aria-haspopup="menu" aria-expanded="false" title="前の週・4週前・前の月の同じ週・自分の既定から写す（自分の部門の人だけ）">写す ▾</button><span class="cmenu" id="copyMenu" role="menu" aria-label="写す元" hidden></span></span>
-            <button type="button" class="btn" id="undo" disabled title="元に戻す（Ctrl+Z）">↶ 元に戻す</button>
+            <span class="cwrap"><button type="button" class="btn" id="copyBtn" aria-haspopup="menu" aria-expanded="false" title="前の週・4週前・前の月の同じ週・自分の既定から写す（選んだ部門の帯だけ）">写す ▾</button><span class="cmenu" id="copyMenu" role="menu" aria-label="写す元" hidden></span></span>
+            <button type="button" class="btn" id="undo" disabled title="元に戻す（Ctrl+Z）">↶ 戻す</button>
             <button type="button" class="btn" id="redo" disabled title="やり直す（Ctrl+Y）">↷ やり直す</button>
+            <span class="cwrap"><button type="button" class="btn" id="legendBtn" aria-expanded="false" aria-controls="legendPop" title="色と印の見方">凡例</button><span class="lgpop" id="legendPop" hidden><ul class="legend" id="legend" aria-label="色と印の見方"></ul></span></span>
           </div>
         </div>
-        <div class="totals" id="totals" aria-live="polite"></div>
         <div class="notice" id="notice" hidden role="alert"></div>
         <div class="notice crep" id="copyRep" hidden role="status"></div>
         <div class="modehint" id="modeHint" hidden role="status"></div>
@@ -94,7 +95,6 @@
           <tbody id="gbody"></tbody>
         </table>
       </div>
-      <ul class="legend" id="legend" aria-label="色と印の見方"></ul>
     </section>
 
     <!-- 2 月の表（出勤の日・1人の月） -->

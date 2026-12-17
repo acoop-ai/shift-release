@@ -1,4 +1,4 @@
-// 【ヒトトキ】業務シフト管理 段1 の画面（shift-web-0.2.1）: レジチーフが、店×週・15分きざみのシフトを作って直す。
+// 【ヒトトキ】業務シフト管理 段1 の画面（shift-web-0.2.2）: レジチーフが、店×週・15分きざみのシフトを作って直す。
 //   1 シフトを作る: 上に時間の軸と、作業ごとの「必要／入る／差」（足りない＝赤の −・余る＝青の ＋）。左に人（契約・日と週の合計・入れる時間）。
 //     人の「置く」をつかんでタイムラインへ離す＝その人の契約の長さの帯（休憩は決まりで入る）。帯はドラッグで動かす（時刻・人の行・上の曜日の札へ＝その日へ）。
 //     時間を変える＝帯の左右の端をつまむ（15分の目・30分より短くしない）か、直す欄で時刻を選ぶ。変えたら、帯と人の行に契約との差（短い＝灰の −・残業＝赤の ＋）。
@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.2.1'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.2.3'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -62,7 +62,7 @@
   window.addEventListener('scroll', placeToast, { passive: true });
   window.addEventListener('resize', placeToast);
   function loadPref() { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch (_) { return {}; } }
-  function savePref() { try { localStorage.setItem(PREF_KEY, JSON.stringify({ store: A.code, view: A.view, screen: A.screen, dept: A.dept })); } catch (_) { /* 覚えられない端末では、開いている間だけ */ } }
+  function savePref() { try { localStorage.setItem(PREF_KEY, JSON.stringify({ store: A.code, view: A.view, screen: A.screen, dept: A.dept || '*', open: A.open, totOpen: A.totOpen })); } catch (_) { /* 覚えられない端末では、開いている間だけ */ } }
   /** 表を描き直しても、押していた所（何番目の入力か）へ戻す（Tab で進んだ先も） */
   function redraw(wrap, fn, after) {
     setTimeout(function () {
@@ -81,12 +81,15 @@
     undo: [], redo: [], dirty: {}, saving: false, conflict: {}, saveTimer: 0, retryTimer: 0,
     mdirty: {}, mtimer: {}, msaving: {}, hist: [], fromGuide: null, w: 20, t0: 0, t1: 96,
     barEls: {}, laneEls: {}, rowEls: {}, strip: {}, sum: null, warn: [], dq: [],
-    dept: '', dmap: {}, groups: {}, mine: null, pchip: null, postRows: [],
+    dept: '', dmap: {}, groups: {}, mine: null, pchip: null, postRows: [], td: {}, pmap: {}, open: {}, totOpen: false, rows: [],
     month: '', mon: null, monP: '', monSel: null
   };
   var pref = loadPref();
   A.view = /^(reg|all|each)$/.test(pref.view) ? pref.view : 'all';
-  A.dept = typeof pref.dept === 'string' && /^[A-Za-z0-9_-]{0,24}$/.test(pref.dept) ? pref.dept : '';
+  // 部門: 前に開いた部門（'*'＝全部の部門を選んだ）。持ち場ごとの行を開いた部門・週の数のくわしくも覚える
+  A.dept = typeof pref.dept === 'string' && /^([A-Za-z0-9_-]{1,24}|\*)$/.test(pref.dept) ? (pref.dept === '*' ? '' : pref.dept) : null;
+  if (pref.open && typeof pref.open === 'object') Object.keys(pref.open).forEach(function (k) { if (/^[A-Za-z0-9_-]{1,24}$/.test(k) && pref.open[k] === true) A.open[k] = true; });
+  A.totOpen = pref.totOpen === true;
   function can(k) { return !!(A.S && A.S.can && A.S.can[k]); }
   function nextMonday() { var d = new Date(); var m = C.mondayOf(d.getFullYear(), d.getMonth() + 1, d.getDate()); return C.addDays(m, 7); }
 
@@ -201,6 +204,7 @@
   function setStore(st) {
     A.S = st; A.code = st.store.code; $('store').value = A.code;
     $('demoBar').hidden = !st.store.demo; $('demoReset').hidden = !(st.store.demo && A.boot && A.boot.me.admin);
+    A.deptInit = true;
     rebuildCtx();
     A.weeks = {}; A.undo = []; A.redo = []; A.sel = null; A.place = null; A.brush = null; A.conflict = {}; A.dirty = {}; A.mine = null; A.pchip = null; $('copyRep').hidden = true;
     A.mon = null; A.monP = ''; A.monSel = null;
@@ -216,12 +220,30 @@
     if (!m.org) m.org = { data: C.normOrg(null), ver: 0 };   // 前の版の窓口（部門なし）＝既定の部門
     var org = C.normOrg(m.org.data);
     A.ctx = { store: { code: A.code, open: st.open, close: st.close, reg: st.reg, fsUnits: st.fsUnits }, org: org, tasks: C.upgradeTasks(m.tasks.data), staff: C.upgradeStaff(m.staff.data), rules: m.rules.data, pos: A.S.pos ? A.S.pos.data : null, P: C.normParams(m.params.data) };
-    A.dmap = C.deptMap(org);
-    if (A.dept && !(A.dmap[A.dept] && !A.dmap[A.dept].off)) A.dept = '';
-    if (A.deptFor !== A.code) { A.deptFor = A.code; if (!A.dept && A.S.depts && A.S.depts.length) A.dept = A.S.depts[0]; }   // チーフは自分の部門から開く
+    A.dmap = C.deptMap(org); A.td = C.taskDept(A.ctx.tasks);
+    A.pmap = {}; A.ctx.staff.forEach(function (p) { A.pmap[p.id] = p; });
+    // シフトは部門ごとに作る（PO 12/17）: 入口は1つの部門。前に開いた部門 → チーフは自分の部門 → 並びの最初の部門。全部の部門（合計）は選んだ人だけ
+    var ds = deptChoices().map(function (d) { return d.id; });
+    var first = (A.S.depts || []).filter(function (x) { return ds.indexOf(x) >= 0; })[0] || ds[0] || '';
+    if (A.deptInit) {   // 店を開いたとき: 前に開いた部門（チーフは自分の部門のときだけ＝店の PC を何人かで使っても、チーフは自分の部門から）
+      A.deptInit = false;
+      var pd = A.dept;
+      if (pd === null || (pd && ds.indexOf(pd) < 0) || (A.S.depts && !(pd && myDept(pd)))) A.dept = first;
+    } else if (A.dept === null || (A.dept && ds.indexOf(A.dept) < 0)) A.dept = first;
+    if (ds.length < 2) A.dept = first;   // 部門が1つの店は、その部門
     renderDeptSel();
     A.need = C.needWeek(A.ctx);
+    A.bn = {}; A.need.forEach(function (nd) { Object.keys(C.blankNeed(nd)).forEach(function (k) { A.bn[k] = true; }); });
     A.t0 = Math.max(0, st.open - 4); A.t1 = Math.min(96, st.close + 4);
+  }
+  /** 選べる部門（並びは店の部門の順）: 使う部門で人か持ち場か必要な人数がある部門・使わない部門でも人がいる部門 */
+  function deptChoices() {
+    var rules = A.ctx.rules || [];
+    return A.ctx.org.depts.filter(function (d) {
+      var ppl = A.ctx.staff.some(function (p) { return !p.off && C.deptsOf(p, A.td).indexOf(d.id) >= 0; });
+      if (d.off) return ppl;
+      return ppl || A.ctx.tasks.some(function (t) { return !t.off && deptOfT(t) === d.id; }) || rules.some(function (r) { return r.task === C.BLANK + d.id; });
+    });
   }
   function activeTasks() { return A.ctx.tasks.filter(function (t) { return !t.off; }); }
   // ---- 部門（窓口が毎回確かめる。画面は押せる所を絞るだけ）
@@ -231,17 +253,30 @@
   function deptOrder() { var o = {}; A.ctx.org.depts.forEach(function (d, i) { o[d.id] = i; }); return o; }
   function deptName(id) { var d = A.dmap[id]; return d ? d.name : id; }
   function myDept(id) { return !A.S.depts || A.S.depts.indexOf(id) >= 0; }
-  function canP(p) { return can('edit') && !!p && !p.masked && myDept(deptOfP(p)); }
-  function canBar(b) { return !!b && canP(staffOf(b.st)); }
+  /** その人の帯をいまの表に置けるか（部門の表＝その部門に出る人で、その部門のチーフか店長。全部の部門＝その人の部門） */
+  function canP(p) {
+    if (!can('edit') || !p || p.masked) return false;
+    if (p.guest) return myDept(p.gd) && (!A.dept || p.gd === A.dept);
+    return A.dept ? myDept(A.dept) && C.deptsOf(p, A.td).indexOf(A.dept) >= 0 : myDept(deptOfP(p));
+  }
+  /** 帯の部門（本部応援・ほかの部門に出る人・持ち場が空欄の帯も） */
+  function barDeptOf(b) { return C.barDept(b, A.pmap[b.st], A.td); }
+  /** その帯を直せるか（窓口も同じに確かめる）: 帯の部門のチーフか店長・部門の表ではその部門の帯だけ */
+  function canBar(b) {
+    if (!b || !can('edit')) return false;
+    var p = A.pmap[b.st]; if (p && p.masked) return false;
+    var bd = barDeptOf(b);
+    return myDept(bd) && (!A.dept || bd === A.dept);
+  }
   function viewTasks() { var ts = activeTasks(); return A.dept ? ts.filter(function (t) { return deptOfT(t) === A.dept; }) : ts; }
-  /** 部門の選び（シフト・持ち場の表・必要な人数・人と持ち場の上にある全部）。人か持ち場がある部門だけ。1つだけなら出さない */
+  /** 部門の選び（シフト・持ち場の表・必要な人数・人と持ち場の上にある全部）。部門ごとが入口・全部の部門（合計）は最後。1つだけなら出さない */
   function renderDeptSel() {
-    var ds = deptList().filter(function (d) { return A.ctx.staff.some(function (p) { return deptOfP(p) === d.id; }) || A.ctx.tasks.some(function (t) { return !t.off && deptOfT(t) === d.id; }); });
-    if (A.dept && !ds.some(function (d) { return d.id === A.dept; })) A.dept = '';
+    var ds = deptChoices();
+    if (A.dept && !ds.some(function (d) { return d.id === A.dept; })) A.dept = ds.length ? ds[0].id : '';
     document.querySelectorAll('select.deptsel').forEach(function (s) {
       clear(s);
-      s.appendChild(h('option', { value: '', text: '全部の部門' }));
       ds.forEach(function (d) { s.appendChild(h('option', { value: d.id, text: d.name + (A.S.depts && myDept(d.id) ? '（直せる）' : '') })); });
+      if (ds.length > 1) s.appendChild(h('option', { value: '', text: '全部の部門（合計）' }));
       s.value = A.dept;
       var dd = A.dept && A.dmap[A.dept]; s.style.boxShadow = dd ? 'inset 5px 0 0 ' + dd.color : '';
     });
@@ -256,7 +291,14 @@
     mark('部門を替える', performance.now() - t0);
   });
   function taskOf(id) { for (var i = 0; i < A.ctx.tasks.length; i++) if (A.ctx.tasks[i].id === id) return A.ctx.tasks[i]; return null; }
-  function staffOf(id) { for (var i = 0; i < A.ctx.staff.length; i++) if (A.ctx.staff[i].id === id) return A.ctx.staff[i]; return null; }
+  function staffOf(id) { return (A.pmap && A.pmap[id]) || guestOf(id); }
+  /** 本部応援（名簿に無い・その日だけ）の行の人: 帯の g から作る（その日の帯にいる時だけ） */
+  function guestOf(id) {
+    if (!id || !C.GUEST_RE.test(id) || !A.W) return null;
+    var bs = A.W.days[A.day] || [];
+    for (var i = 0; i < bs.length; i++) if (bs[i].st === id && bs[i].g) return { id: id, name: bs[i].g.n, cls: '本部応援', guest: true, gd: bs[i].g.d, dept: bs[i].g.d, jobs: [], avail: null, contract: null };
+    return null;
+  }
   async function loadWeek(week) {
     var code = A.code;
     if (A.weeks[week]) { A.W = A.weeks[week]; renderShift(); return; }
@@ -309,7 +351,7 @@
 
   // ================================================================ 画面の行き来（左のサイド・ひとつ前に戻る・TOP）
   // 月の表（出勤の日・1人の月）は、窓口の getMonth を貼ってから出す。それまでは目次・探す欄・直す欄の釦から隠す（試験の手元だけ ?month=1 で出す）
-  var MONTH_ON = !!(CFG.dev && /[?&]month=1\b/.test(location.search));
+  var MONTH_ON = true;   // 0.2.3 から出す（月の表・出勤の日）
   var SCREENS = [
     { id: 'shift', name: 'シフトを作る', parts: [['band', '店・週・曜日・見る形'], ['ghead', '必要・入る・差'], ['gbody', '人と帯'], ['totals', '合計']] },
     { id: 'month', name: '月の表（出勤の日）', parts: [['monBand', '月・部門・人'], ['monWrap', '人×日・1人の月']] },
@@ -381,14 +423,36 @@
 
   // ================================================================ 1 シフトを作る: 描く
   function dayBars(d) { return (A.W && A.W.days[d]) || []; }
+  /** 表の人の行: 部門の表＝その部門の人 → ほかの部門から入る人（できる持ち場・ほかにも出る部門）→ その日の本部応援。全部の部門＝部門の並び */
   function people() {
-    var used = {};
+    var used = {}, X = A.dept;
     if (A.W) A.W.days.forEach(function (bars) { bars.forEach(function (b) { used[b.st] = true; }); });
-    var o = deptOrder(), list = A.ctx.staff.filter(function (p) { return (!p.off || used[p.id]) && (!A.dept || deptOfP(p) === A.dept); });
-    if (A.dept) return list;
-    return list.map(function (p, i) { return [p, i]; }).sort(function (a, b) { return ((o[deptOfP(a[0])] || 0) - (o[deptOfP(b[0])] || 0)) || a[1] - b[1]; }).map(function (x) { return x[0]; });
+    var o = deptOrder(), list = A.ctx.staff.filter(function (p) { return (!p.off || used[p.id]) && (!X || C.deptsOf(p, A.td).indexOf(X) >= 0); });
+    if (X) list = list.filter(function (p) { return deptOfP(p) === X; }).concat(list.filter(function (p) { return deptOfP(p) !== X; }));
+    else list = list.map(function (p, i) { return [p, i]; }).sort(function (a, b) { return ((o[deptOfP(a[0])] || 0) - (o[deptOfP(b[0])] || 0)) || a[1] - b[1]; }).map(function (x) { return x[0]; });
+    var seen = {};
+    dayBars(A.day).forEach(function (b) { if (b.g && !seen[b.st] && (!X || b.g.d === X)) { seen[b.st] = true; var g = guestOf(b.st); if (g) list.push(g); } });
+    return list;
+  }
+  /** 部門の時間の幅（表の灰色の外）: 時間を決めた部門＝その時間・決めていない部門（レジ）＝店の営業時間 */
+  function spanOf(id) { return C.deptSpan(A.dmap[id], A.ctx.store); }
+  /**
+   * 表の時刻の幅: レジ（時間を決めない部門）＝営業時間の前後1時間（前のまま）・ほかの部門＝部門の時間（7:00 からなど）・全部の部門＝全部を含む。
+   * その週に表の人の帯がはみ出していれば広げる（帯を切らない）
+   */
+  function viewRange() {
+    var st = A.ctx.store, X = A.dept;
+    function sp(id) { var dp = A.dmap[id]; return dp && (dp.from !== null || dp.to !== null) ? C.deptSpan(dp, st) : [Math.max(0, st.open - 4), Math.min(96, st.close + 4)]; }
+    var r = X ? sp(X) : null;
+    if (!r) deptChoices().forEach(function (d) { var q = sp(d.id); r = r ? [Math.min(r[0], q[0]), Math.max(r[1], q[1])] : q; });
+    if (!r) r = [Math.max(0, st.open - 4), Math.min(96, st.close + 4)];
+    var s = r[0], e = r[1], ps = {};
+    people().forEach(function (p) { ps[p.id] = true; });
+    if (A.W) A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (ps[b.st] || (b.g && (!X || b.g.d === X))) { s = Math.min(s, b.s); e = Math.max(e, b.e); } }); });
+    return [Math.max(0, Math.floor(s / 4) * 4), Math.min(96, Math.ceil(e / 4) * 4)];
   }
   function layoutW() {
+    var rg = viewRange(); A.t0 = rg[0]; A.t1 = rg[1];
     var wrap = $('gridwrap'), n = A.t1 - A.t0, narrow = window.innerWidth <= 760, lc = narrow ? 128 : 236;
     var avail = (wrap.clientWidth || (window.innerWidth - 300)) - lc - 4;
     A.w = Math.max(narrow ? 12 : 14, Math.min(44, Math.floor(avail / n)));
@@ -397,9 +461,10 @@
   }
   function sizeWrap(id) {
     var wrap = $(id || 'gridwrap');
+    wrap.style.setProperty('--wrapW', wrap.clientWidth + 'px');   // 横に送っても、区切りの字・すぐ下の1日は見える幅に残す（.pgl・.mdp）
     if (window.innerWidth <= 760) { wrap.style.maxHeight = ''; return; }
     var top = wrap.getBoundingClientRect().top + window.scrollY;
-    wrap.style.maxHeight = Math.max(260, window.innerHeight - top - 40) + 'px';
+    wrap.style.maxHeight = Math.max(260, window.innerHeight - top - 10) + 'px';
   }
   function renderShift() {
     if (A.screen !== 'shift' || !A.S) return;
@@ -430,10 +495,12 @@
     for (var d = 0; d < 7; d++) {
       (function (d) {
         days.appendChild(h('button', { type: 'button', role: 'tab', class: 'day', 'data-d': String(d), 'aria-selected': String(d === A.day), onclick: function () { if (A.day !== d) { pushHist(); A.day = d; A.sel = null; renderShift(); } } },
-          h('span', { class: 'dl', text: C.dayLabel(A.week, d) }), h('span', { class: 'ds', id: 'ds' + d, text: '' })));
+          h('span', { class: 'dl', text: C.dayLabel(A.week, d) }), h('span', { class: 'ds', id: 'ds' + d, text: '' }), lateOn() ? h('span', { class: 'lt', id: 'lt' + d, text: '' }) : null));
       })(d);
     }
-    document.querySelectorAll('#views button').forEach(function (b) { b.setAttribute('aria-checked', String(b.getAttribute('data-v') === A.view)); });
+    var regOk = !A.dept || A.dept === 'reg';
+    if (!regOk && A.view === 'reg') A.view = 'all';
+    document.querySelectorAll('#views button').forEach(function (b) { b.hidden = b.getAttribute('data-v') === 'reg' && !regOk; b.setAttribute('aria-checked', String(b.getAttribute('data-v') === A.view)); });
     var any = A.W && A.W.days.some(function (b) { return b.length; });
     $('propose').textContent = any ? '提案し直す' : '提案を出す';
     $('propose').title = any ? '手で直した帯は残し、ほかを契約どおりに置き直す' : '全員を契約どおりに置いて、必要な人数をできるだけ埋める';
@@ -442,22 +509,55 @@
     renderModeHint();
   }
   var SUM = { id: '__sum', name: '合計', color: null };   // 全部の作業の合計の行（入る人数・必要・差）
-  function headKey(lc) { return [lc, A.w, A.t0, A.t1, A.view, A.dept, A.ctx.store.open, A.ctx.store.close, JSON.stringify(activeTasks()), JSON.stringify(A.ctx.org.depts)].join('|'); }
-  /** 全部の部門のとき: 部門ごとの行（その部門の持ち場の合計） */
+  function headKey(lc) { return [lc, A.w, A.t0, A.t1, A.view, A.dept, !!A.open[A.dept], JSON.stringify(A.bn), A.ctx.store.open, A.ctx.store.close, JSON.stringify(activeTasks()), JSON.stringify(A.ctx.org.depts)].join('|'); }
+  /** 持ち場ごとの行をたたむ部門（レジ以外で持ち場がある部門の表）。たたんでいる間は部門の合計の1行だけ */
+  function foldable(X) { return !!X && X !== 'reg' && viewTasks().length > 0; }
+  /**
+   * 合計の行の数え方 { need: 必要に足す物, cov: 入るに足す物 }。
+   * レジ＝前のまま（使う持ち場の合計）・ほかの部門＝入るは部門の合計（持ち場が空欄の帯も）・必要は持ち場の必要＋部門の合計で決めた必要
+   */
+  function groupOf(X) {
+    var ts = activeTasks().filter(function (t) { return !X || deptOfT(t) === X; }).map(function (t) { return t.id; });
+    if (X === 'reg') return { need: ts, cov: ts };
+    if (X) return { need: (A.bn[C.BLANK + X] ? [C.BLANK + X] : []).concat(ts), cov: [C.BLANK + X] };
+    var need = ts.slice(), cov = [];
+    deptChoices().forEach(function (d) { if (A.bn[C.BLANK + d.id]) need.push(C.BLANK + d.id); cov.push(C.BLANK + d.id); });
+    return { need: need, cov: cov };
+  }
+  /** 全部の部門のとき: 部門ごとの行（その部門の合計） */
   function deptGroups() {
-    var ts = activeTasks(), out = [];
-    deptList().forEach(function (d) { var ids = ts.filter(function (t) { return deptOfT(t) === d.id; }).map(function (t) { return t.id; }); if (ids.length) out.push({ id: '__d_' + d.id, name: d.name, color: d.color, ids: ids, grp: true }); });
+    var out = [];
+    deptChoices().forEach(function (d) { out.push({ id: '__d_' + d.id, name: d.name, color: d.color, dept: d.id, g: groupOf(d.id), grp: true }); });
     return out;
   }
   function viewRows() {
-    var all = activeTasks(), ts = viewTasks(), reg = C.regTask(all), rows = [];
-    A.groups = {}; A.groups[SUM.id] = ts.map(function (t) { return t.id; });
+    var all = activeTasks(), ts = viewTasks(), reg = C.regTask(all), rows = [], X = A.dept;
+    A.groups = {}; A.groups[SUM.id] = groupOf(X);
     var parts = ts;
-    if (!A.dept) { var gs = deptGroups(); if (gs.length > 1) { parts = gs; gs.forEach(function (g) { A.groups[g.id] = g.ids; }); } }
+    if (!X) { var gs = deptGroups(); if (gs.length > 1) { parts = gs; gs.forEach(function (g) { A.groups[g.id] = g.g; }); } }
     if (A.view === 'reg') { if (reg) rows.push([reg, 'cd']); all.filter(function (t) { return C.modeOf(t) === 'share'; }).forEach(function (t) { rows.push([t, 'sh']); }); return rows; }
+    if (foldable(X) && !A.open[X]) parts = [];   // 生鮮などは1持ち場1人が普通＝部門の合計の1行（足りない持ち場は合計の行に印・押すと開く）
     if (A.view === 'all') { rows.push([SUM, 'sum']); parts.forEach(function (t) { rows.push([t, !t.grp && C.modeOf(t) === 'share' ? 'sh' : 'c1']); }); }   // 部門の行・作業の行は1段（入る人数・過不足は地の色）＝数字の段を少なく
     else { rows.push([SUM, 'need'], [SUM, 'cov'], [SUM, 'df']); parts.forEach(function (t) { rows.push([t, 'need'], [t, 'cov'], [t, 'df']); }); }
     return rows;
+  }
+  /** 見出しの行の部門の時間（灰色の外・必要を数える所） */
+  function rowSpan(task) {
+    if (task === SUM) { if (A.dept) return spanOf(A.dept); var r = null; deptChoices().forEach(function (d) { var q = spanOf(d.id); r = r ? [Math.min(r[0], q[0]), Math.max(r[1], q[1])] : q; }); return r || [A.ctx.store.open, A.ctx.store.close]; }
+    return spanOf(task.grp ? task.dept : deptOfT(task));
+  }
+  $('ghead').addEventListener('click', function (e) {
+    var c = e.target.closest && e.target.closest('.strip span.tk'); if (!c) return;
+    var t = Number(c.getAttribute('data-t')), X = A.dept; if (!foldable(X)) return;
+    if (!A.open[X]) toggleFold();
+    viewTasks().forEach(function (tk) { var row = A.strip[tk.id]; if (!row) return; var cells = row.c1 || row.df; var x = cells && cells[t - A.t0]; if (x && (x.classList.contains('s') || x.classList.contains('s2'))) flash(x); });
+  });
+  function toggleFold() {
+    var X = A.dept; if (!foldable(X)) return;
+    var t0 = performance.now();
+    if (A.open[X]) delete A.open[X]; else A.open[X] = true;
+    savePref(); A.headKey = null; renderShift();
+    mark('持ち場ごとを開く', performance.now() - t0);
   }
   var KLABEL = { need: '必要', cov: '入る', df: '差', c1: '入る', sh: 'レジの余り' };
   /** 見出しの左の字: 1行の行は「必要・入る・差」など。2行の行は、ますの段と同じ高さに段の名前を積む */
@@ -477,13 +577,14 @@
     viewRows().forEach(function (r) {
       var task = r[0], k = r[1], named = k === 'df' || k === 'need' || k === 'cd' || k === 'sum' || k === 'c1' || k === 'sh';
       var share = task !== SUM && !task.grp && C.modeOf(task) === 'share';
-      var nm = task === SUM ? h('b', { class: 'snm', text: A.dept ? deptName(A.dept) + 'の合計' : '合計' }) : task.grp ? [h('span', { class: 'sw dsw', style: { background: task.color } }), h('b', { class: 'tn', text: task.name, title: task.name + '（部門の持ち場の合計）' })] : [h('span', { class: 'sw', style: { background: task.color } }), h('span', { class: 'tn', text: task.name, title: task.name + (share ? '（兼務＝人を置かず、レジの余りで受ける）' : '') }), share ? h('span', { class: 'shtag', text: '兼務' }) : null];
+      var fo = task === SUM && foldable(A.dept) ? h('button', { type: 'button', class: 'fold', 'aria-expanded': String(!!A.open[A.dept]), title: '持ち場ごとの行を' + (A.open[A.dept] ? 'たたむ' : '開く'), onclick: toggleFold, text: (A.open[A.dept] ? '▼' : '▶') + ' 持ち場ごと（' + viewTasks().length + '）' }) : null;
+      var nm = task === SUM ? [h('b', { class: 'snm', text: A.dept ? deptName(A.dept) + 'の合計' : '合計' }), fo] : task.grp ? [h('span', { class: 'sw dsw', style: { background: task.color } }), h('b', { class: 'tn', text: task.name, title: task.name + '（部門の持ち場の合計）' })] : [h('span', { class: 'sw', style: { background: task.color } }), h('span', { class: 'tn', text: task.name, title: task.name + (share ? '（兼務＝人を置かず、レジの余りで受ける）' : '') }), share ? h('span', { class: 'shtag', text: '兼務' }) : null];
       var th = h('th', { class: 'lc', scope: 'row' }, h('div', { class: 'ndl' }, named ? nm : '', rowKey(task, k)));
       var lines = k === 'cd' || k === 'sum' ? 2 : 1;
       var strip = h('div', { class: 'strip' + (k === 'df' || k === 'c1' || k === 'sh' ? ' ' + k : k === 'cd' ? ' cd' : k === 'sum' ? ' sum' : ''), style: { gridTemplateColumns: 'repeat(' + n + ',' + w + 'px)' } });
-      var cells = [];
+      var cells = [], rsp = rowSpan(task);
       for (var t2 = A.t0; t2 < A.t1; t2++) {
-        var sp = h('span', { class: (t2 % 4 === 0 ? 'h0' : '') + (t2 < st.open || t2 >= st.close ? ' closed' : '') });
+        var sp = h('span', { class: (t2 % 4 === 0 ? 'h0' : '') + (t2 < rsp[0] || t2 >= rsp[1] ? ' closed' : ''), 'data-t': String(t2) });
         if (lines > 1) { sp._l = []; for (var q = 0; q < lines; q++) { var ln = document.createElement(q ? 'i' : 'b'); sp.appendChild(ln); sp._l.push(ln); } }
         strip.appendChild(sp); cells.push(sp);
       }
@@ -500,13 +601,15 @@
     A.barEls = {}; A.laneEls = {}; A.rowEls = {};
     var n = A.t1 - A.t0, w = A.w, st = A.ctx.store, d = A.day, bars = dayBars(d);
     if (!A.W) { body.appendChild(h('tr', null, h('th', { class: 'lc' }), h('td', { class: 'lane msg', colspan: A.segs.length }, h('span', { class: 'loading' }, h('span', { class: 'spin' }), '週を読み込み中…')))); return; }
-    var ps = people(), prevD = null;
-    if (!ps.length) { body.appendChild(h('tr', null, h('th', { class: 'lc' }), h('td', { class: 'lane msg', colspan: A.segs.length, text: '人がまだいません。「人と作業」で人を入れます。' }))); return; }
+    var ps = people(), prevG = null, X = A.dept;
+    if (!ps.length) { body.appendChild(h('tr', null, h('th', { class: 'lc' }), h('td', { class: 'lane msg', colspan: A.segs.length, text: '人がまだいません。「人と作業」で人を入れます。' }))); if (canAddGuest()) body.appendChild(guestRow()); return; }
     ps.forEach(function (p) {
+      var home = p.guest ? p.gd : deptOfP(p);
       var lane = h('td', { class: 'lane', 'data-pid': p.id, colspan: A.segs.length });
-      if (st.open > A.t0) lane.appendChild(h('div', { class: 'cz', style: { left: '0', width: ((st.open - A.t0) * w) + 'px' } }));
-      if (A.t1 > st.close) lane.appendChild(h('div', { class: 'cz', style: { left: ((st.close - A.t0) * w) + 'px', width: ((A.t1 - st.close) * w) + 'px' } }));
-      if (!p.masked) {
+      var sp = spanOf(X || home);   // 部門の時間（レジは営業時間）の外は灰色
+      if (sp[0] > A.t0) lane.appendChild(h('div', { class: 'cz', style: { left: '0', width: ((Math.min(sp[0], A.t1) - A.t0) * w) + 'px' } }));
+      if (A.t1 > sp[1]) lane.appendChild(h('div', { class: 'cz', style: { left: ((Math.max(sp[1], A.t0) - A.t0) * w) + 'px', width: ((A.t1 - Math.max(sp[1], A.t0)) * w) + 'px' } }));
+      if (!p.masked && !p.guest) {
         var av = C.availOf(p, d);
         if (!av) lane.appendChild(h('div', { class: 'na', style: { left: '0', width: (n * w) + 'px' } }));
         else {
@@ -517,14 +620,17 @@
         }
       }
       A.laneEls[p.id] = lane;
-      var dp0 = A.dmap[deptOfP(p)], first = !A.dept && deptOfP(p) !== prevD; prevD = deptOfP(p);
-      var tr = h('tr', { 'data-pid': p.id, 'data-dept': deptOfP(p), class: (p.off ? 'off' : '') + (first ? ' dstart' : '') + (can('edit') && !canP(p) ? ' lock' : ''), style: { '--dc': dp0 ? dp0.color : '#888' } }, h('th', { class: 'lc', scope: 'row', 'data-dn': first && dp0 ? dp0.name : null }), lane);
+      // 行のまとまり: 全部の部門＝部門ごと・部門の表＝その部門の人 → ほかの部門から入る人 → 本部応援（この日だけ）
+      var grp = p.guest ? 'g' : X ? (home === X ? '' : 'x') : home, first = grp !== prevG && !(X && grp === ''); prevG = grp;
+      var dp0 = A.dmap[home], dn = !first ? null : grp === 'g' ? '本部応援（この日だけ）' : grp === 'x' ? 'ほかの部門から入る人' : dp0 ? dp0.name : null;
+      var tr = h('tr', { 'data-pid': p.id, 'data-dept': home, class: (p.off ? 'off' : '') + (first ? ' dstart' : '') + (p.guest ? ' guest' : '') + (grp === 'x' ? ' xrow' : '') + (can('edit') && !canP(p) ? ' lock' : ''), style: { '--dc': grp === 'x' || grp === 'g' ? '#94a3b8' : dp0 ? dp0.color : '#888' } }, h('th', { class: 'lc', scope: 'row', 'data-dn': dn }), lane);
       A.rowEls[p.id] = tr;
       body.appendChild(tr);
       bars.forEach(function (b) { if (b.st === p.id) lane.appendChild(barEl(b)); });
       if (A.place === p.id) lane.appendChild(h('div', { class: 'ghost', id: 'ghost' }));
       if (A.sel && bars.some(function (b) { return b.id === A.sel && b.st === p.id; })) body.appendChild(detailRow(p));
     });
+    if (canAddGuest()) body.appendChild(guestRow());
   }
   function barEl(b) {
     var el = h('div', { class: 'bar' + (b.fix ? '' : ' auto') + (A.sel === b.id ? ' sel' : ''), 'data-id': b.id, tabindex: '0', role: 'button' });
@@ -535,13 +641,18 @@
   function drawBar(el, b) {
     var w = A.w; clear(el);
     el.style.left = ((b.s - A.t0) * w) + 'px'; el.style.width = Math.max(4, (b.e - b.s) * w - 1) + 'px';
-    var names = [];
-    b.segs.forEach(function (g) { var t = taskOf(g.t); var nm = t ? C.postLabel(t, g.no) : '?'; if (names.indexOf(nm) < 0) names.push(nm); el.appendChild(h('div', { class: 'sg' + (t && t.kind !== 'reg' ? ' nr' : ''), style: { width: ((g.e - g.s) * w) + 'px', background: t ? t.color : '#64748b' } })); });
-    var p = staffOf(b.st), ed = canP(p);
+    var names = [], bd = barDeptOf(b), dpb = A.dmap[bd], oth = !!A.dept && bd !== A.dept;
+    // 持ち場が空欄の帯＝部門の名前と色（赤や「?」にしない）。ほかの部門の帯＝薄く・頭に部門の名前（押すとその部門の表へ）
+    b.segs.forEach(function (g) { var t = g.t ? taskOf(g.t) : null; var nm = g.t ? (t ? C.postLabel(t, g.no) : '?') : ''; if (nm && names.indexOf(nm) < 0) names.push(nm); el.appendChild(h('div', { class: 'sg' + (t && t.kind !== 'reg' ? ' nr' : '') + (g.t ? '' : ' blank'), style: { width: ((g.e - g.s) * w) + 'px', background: t ? t.color : !g.t && dpb ? dpb.color : '#64748b' } })); });
+    if (!names.length || oth || b.segs.some(function (g) { return !g.t; })) names.unshift(dpb ? dpb.name : '');
+    var p = staffOf(b.st), ed = canBar(b);
+    el.classList.toggle('oth', oth);
+    if (oth) el.title = (dpb ? dpb.name : '') + 'の帯（押すと' + (dpb ? dpb.name : '') + 'の表へ）';
+    else el.removeAttribute('title');
     if (b.bl) el.appendChild(h('div', { class: 'bk' + (ed ? ' mv' : ''), title: '休憩 ' + hm(b.b) + '〜' + hm(b.b + b.bl) + '（この間は数えない）' + (ed ? '。つかむと休憩だけを動かす' : ''), style: { left: ((b.b - b.s) * w) + 'px', width: (b.bl * w) + 'px' } }, b.bl * w >= 34 ? '休憩' : b.bl * w >= 16 ? '休' : ''));   // 休憩は作業の色を見せない（凡例の休憩と同じ縞）
     var mk = markText(b);
-    el.appendChild(h('span', { class: 'lb', text: hm(b.s) + '–' + hm(b.e) + ' ' + names.join('・') }, mk ? h('span', { class: 'mk', text: mk }) : null));
-    el.classList.toggle('lk', can('edit') && !ed);
+    el.appendChild(h('span', { class: 'lb', text: oth ? names.join('・') + ' ' + hm(b.s) + '–' + hm(b.e) : hm(b.s) + '–' + hm(b.e) + ' ' + names.join('・') }, mk ? h('span', { class: 'mk', text: mk }) : null));
+    el.classList.toggle('lk', can('edit') && !ed && !oth);
     if (ed) { el.appendChild(h('div', { class: 'rh l', 'data-side': 'l', title: '始めを動かす' })); el.appendChild(h('div', { class: 'rh r', 'data-side': 'r', title: '終わりを動かす' })); }
     el.setAttribute('aria-label', (p ? p.name : '') + ' ' + hm(b.s) + '〜' + hm(b.e) + '（休憩 ' + (b.bl * 15) + '分・' + names.join('・') + '）' + (b.fix ? '' : '・提案の帯'));
   }
@@ -553,12 +664,14 @@
     return ks.map(function (k) { return nm[k] || k.charAt(0); }).join('');
   }
   function renderLegend() {
-    var lg = $('legend'); clear(lg);
-    activeTasks().forEach(function (t) { lg.appendChild(h('li', null, h('i', { style: { background: t.color } }), t.name)); });
+    var lg = $('legend'); clear(lg);   // 作業の色は左の「作業の札」と同じ＝ここには出さない
     lg.appendChild(h('li', null, h('i', { class: 'lg-bk' }), '休憩'));
     lg.appendChild(h('li', null, h('i', { class: 'lg-auto' }), '提案の帯（手で直すと実線）'));
     lg.appendChild(h('li', null, h('i', { class: 'lg-av' }), '入れる時間（白）'));
     lg.appendChild(h('li', null, h('i', { class: 'lg-na' }), '入れない時間（斜線）'));
+    lg.appendChild(h('li', null, h('i', { class: 'lg-oth' }), 'ほかの部門の帯（薄い・押すとその部門へ）'));
+    lg.appendChild(h('li', null, h('i', { class: 'lg-cz' }), '部門の時間の外（灰色）'));
+    lg.appendChild(h('li', null, h('span', { class: 'lg-tk' }), ' 合計の行の印＝足りない持ち場がある（押すと持ち場ごとが開く）'));
     lg.appendChild(h('li', null, h('span', { class: 'bd ot', text: '＋1.5h' }), ' 残業'));
     lg.appendChild(h('li', null, h('span', { class: 'bd less', text: '−1.0h' }), ' 契約より短い'));
     lg.appendChild(h('li', null, h('span', { class: 'lg-s', text: '−1' }), ' 足りない'));
@@ -572,7 +685,7 @@
 
   // ---- 計算して数字を入れる（ドラッグ中も、置いた後も、同じ道。窓口に行かない）
   // 部門を選んでいる間は、その部門の持ち場と人だけで数える（日の帯の「足りない」・合計の字・人件費）
-  function shortOf(days, k) { return C.diffDay(A.need[k], C.coverDay(days[k], A.ctx), viewTasks()).shortQ; }
+  function shortOf(days, k) { return C.diffDay(A.need[k], C.coverDay(days[k], A.ctx), viewTasks(), A.dept || undefined).shortQ; }
   function scopedSum(sm) {
     if (!A.dept) return sm;
     var out = { persons: sm.persons, days: [], week: { work: 0, over: 0, under: 0, lack: 0, people: 0 } };
@@ -591,22 +704,32 @@
     if (tmp) { days = days.slice(); days[tmp.d] = tmp.bars; }
     else { A.dq = []; for (var k0 = 0; k0 < 7; k0++) A.dq[k0] = shortOf(days, k0); }
     var bars = days[d];
-    var cov = C.coverDay(bars, A.ctx), nd = A.need[d], df = C.diffDay(nd, cov, viewTasks());
+    var cov = C.coverDay(bars, A.ctx), nd = A.need[d], df = C.diffDay(nd, cov, viewTasks(), A.dept || undefined);
     updateStrip(nd, cov);
     var sm = C.summarize(days, A.ctx);
     A.sum = sm;
     A.warn = C.warnings(days, A.ctx);
-    people().forEach(function (p) { fillPerson(p, sm.persons[p.id], d); });
+    people().forEach(function (p) { if (p.guest) fillGuest(p, bars); else fillPerson(p, sm.persons[p.id], d); });
     bars.forEach(function (b) { var el = A.barEls[b.id]; if (el) badgeBar(el, b, sm, d, bars); });
     var dq = A.dq.slice(); dq[d] = df.shortQ;
-    fillTotals(sm, df, dq);
+    fillTotals(sm, df, dq, days);
+    var late = lateOn();
     for (var k = 0; k < 7; k++) {
       var e = $('ds' + k); if (!e) continue;
       var q = dq[k], txt = days[k].length ? (q ? '足りない ' + H(q) : '足りている') : (q ? '空き ' + H(q) : '');
       if (e.textContent !== txt) e.textContent = txt;
       e.className = 'ds' + (q ? ' bad' : '');
+      var lt = $('lt' + k); if (!lt || !late) continue;
+      // 遅番（事務所の帯で閉店まで）: 人数・いない日は赤
+      var lb = C.lateBars(days[k], A.ctx) || [], lt2 = lb.length ? '遅番 ' + lateNames(lb) : '遅番なし';
+      if (lt.textContent !== lt2) lt.textContent = lt2;
+      lt.className = 'lt' + (lb.length ? '' : ' bad');
+      lt.title = lb.length ? '閉店まで事務所にいる人: ' + lb.map(function (b) { var p = staffOf(b.st); return p ? p.name : ''; }).join('・') : 'この日は閉店まで事務所にいる人がいません';
     }
   }
+  /** 遅番を日の札に出すか（事務所の部門を使う店で、事務所の表か全部の部門） */
+  function lateOn() { var od = A.ctx && A.dmap[C.OFFICE]; return !!od && !od.off && (!A.dept || A.dept === C.OFFICE); }
+  function lateNames(lb) { var ns = []; lb.forEach(function (b) { var p = staffOf(b.st); var n = p ? String(p.name).split('・').pop() : ''; if (n && ns.indexOf(n) < 0) ns.push(n); }); return ns.length > 2 ? ns.length + '人' : ns.join('・'); }
   /**
    * 見出しの数を入れる（ドラッグの1コマごとにも通る＝字と印だけを替える）。
    * 差＝入る−必要（−＝足りない・＋＝余り。レジの余りは応援に回せる）。部門と作業ごとの1段の行は入る人数だけ（足りない・余りは地の色）。
@@ -620,27 +743,37 @@
   }
   function updateStrip(nd, cov) {
     var st = A.ctx.store, gs = A.groups || {}, tots = {};
-    Object.keys(A.strip).forEach(function (gid) {   // 合計・部門の行＝その持ち場（使う物）の入る人数と必要を足す（兼務の作業の受けたい人数は必要に入れない）
-      if (!gs[gid]) return;
-      var x = tots[gid] = { need: [], cov: [] };
-      for (var j = 0; j < nd.n; j++) { var a = 0, b = 0; gs[gid].forEach(function (id) { a += (nd.by[id] || [])[j] || 0; b += (cov[id] || [])[j] || 0; }); x.need.push(a); x.cov.push(b); }
+    // 合計・部門の行: 入る＝部門の合計（持ち場が空欄の帯も）・必要＝持ち場の必要と部門の合計で決めた必要（兼務の作業の受けたい人数は入れない）
+    // 部門の表で持ち場ごとをたたんでいる間は、どれかの持ち場が足りない時間に印（tk）
+    var fold = foldable(A.dept) && !A.open[A.dept];
+    Object.keys(A.strip).forEach(function (gid) {
+      var g = gs[gid]; if (!g) return;
+      var x = tots[gid] = { need: [], cov: [], tk: [] }, mk = fold && gid === SUM.id;
+      for (var j = 0; j < nd.n; j++) {
+        var a = 0, b = 0, tk = false, bk = 0;
+        g.need.forEach(function (id) { var v = (nd.by[id] || [])[j] || 0; if (id.charAt(0) === C.BLANK) bk += v; else { a += v; if (mk && v > ((cov[id] || [])[j] || 0)) tk = true; } });
+        g.cov.forEach(function (id) { b += (cov[id] || [])[j] || 0; });
+        x.need.push(Math.max(a, bk)); x.cov.push(b); x.tk.push(tk);
+      }
     });
     Object.keys(A.strip).forEach(function (tid) {
       var s = A.strip[tid], isSum = !!tots[tid], task = isSum ? null : taskOf(tid), share = !!task && C.modeOf(task) === 'share';
       var need = isSum ? tots[tid].need : share ? ((nd.want || {})[tid] || []) : (nd.by[tid] || []), c = isSum ? tots[tid].cov : (cov[tid] || []);
-      var left = share ? shareLeft(nd, cov, tid) : null;
+      var left = share ? shareLeft(nd, cov, tid) : null, rsp = isSum ? (tid === SUM.id ? rowSpan(SUM) : spanOf(tid.slice(4))) : task ? spanOf(deptOfT(task)) : [st.open, st.close];
       for (var t = A.t0; t < A.t1; t++) {
-        var i = t - A.t0, k = t - nd.t0, inDay = k >= 0 && k < nd.n, open = t >= st.open && t < st.close;
+        var i = t - A.t0, k = t - nd.t0, inDay = k >= 0 && k < nd.n, open = t >= rsp[0] && t < rsp[1];
         var nv = open && inDay ? (need[k] || 0) : 0, cv = inDay ? (c[k] || 0) : 0, x = cv - nv, dt, dc;
         if (share) { var o = left && inDay ? left[k] : null; dt = !open || !o ? '' : o.v ? String(o.v) : '✕'; dc = !open || !o ? '' : o.v >= o.w ? 'ok' : 's'; }
         else { dt = !open || x === 0 ? '' : (x < 0 ? '−' + (-x) : '+' + x); dc = !open || x === 0 ? '' : x <= -2 ? 's2' : x < 0 ? 's' : 'o'; }
         if (s.need) setCell(s.need[i], nv ? String(nv) : '', share ? 'sh' : '');
         if (s.cov) setCell(s.cov[i], cv ? String(cv) : '', '');
-        if (s.df) setCell(s.df[i], dt, dc);
+        if (s.df) setCell(s.df[i], dt, dc + (isSum && inDay && tots[tid].tk[k] ? ' tk' : ''));
         // 2段のます（入る／差）: 差が2桁（±10 以上）は符号を書かない＝ますの幅に収める（向きは地の色・押さえると字）。字を切って別の数に見せない
         var d2 = !share && dt && (x >= 10 || x <= -10) ? String(Math.abs(x)) : dt, tp = !share && dc ? (x < 0 ? (-x) + '人足りない' : x + '人余る') : '';
         if (s.cd) { setLines(s.cd[i], [cv ? String(cv) : '', d2], dc); if (s.cd[i].title !== tp) s.cd[i].title = tp; }
-        if (s.sum) { setLines(s.sum[i], [open && cv ? String(cv) : '', d2], dc); if (s.sum[i].title !== tp) s.sum[i].title = tp; }
+        var tk = isSum && inDay && tots[tid].tk[k] ? ' tk' : '';   // 足りない持ち場がある（押すと持ち場ごとが開く）
+        if (tk) tp = (tp ? tp + '・' : '') + '足りない持ち場があります（押すと開く）';
+        if (s.sum) { setLines(s.sum[i], [open && cv ? String(cv) : '', d2], dc + tk); if (s.sum[i].title !== tp) s.sum[i].title = tp; }
         if (s.c1) setCell(s.c1[i], cv ? String(cv) : '', dc, dc ? (x < 0 ? (-x) + '人足りない' : x + '人余る') : '');   // 数字は入るだけ・足りない／余るは地の色（押さえると字）
         if (s.sh) setCell(s.sh[i], dt, dc);
       }
@@ -669,12 +802,24 @@
     var th = tr.cells[0];
     if (th._sig === sig) return;   // 変わらない人は描き直さない（ドラッグの1コマを軽く）
     th._sig = sig; clear(th);
+    var home = deptOfP(p), xd = A.dept && home !== A.dept ? deptName(home) + '・' : '';
     var grip = ed ? h('button', { type: 'button', class: 'grip', 'data-pid': p.id, 'aria-pressed': String(A.place === p.id), title: 'つかんでタイムラインへ離す＝契約の長さ（' + H(c.daySlots) + 'h）で置く。押す＝置き先を選ぶ', 'aria-label': p.name + 'を置く（契約 ' + H(c.daySlots) + '時間）', text: '⠿ 置く' }) : null;
-    th.appendChild(h('div', { class: 'pn' }, grip, h('span', { class: 'nm', text: p.name, title: p.name }), h('span', { class: 'cl', text: p.cls }), ws.length ? h('span', { class: 'bd warn', text: '!', title: ws.map(function (v) { return v.msg; }).join('・') }) : null));
+    var av0 = p.masked ? null : C.availOf(p, d), tip = p.name + '　' + (p.masked ? '' : av0 ? '入れる ' + hm(av0[0]) + '〜' + hm(av0[1]) : 'この日は入れない') + '　契約 ' + H(c.daySlots) + 'h×' + c.days + '日';
+    th.title = tip;
+    th.appendChild(h('div', { class: 'pn' }, grip, h('span', { class: 'nm', text: p.name }), h('span', { class: 'cl', text: xd + p.cls }), ws.length ? h('span', { class: 'bd warn', text: '!', title: ws.map(function (v) { return v.msg; }).join('・') }) : null));
     var dd = x.diff[d];
     th.appendChild(h('div', { class: 'pt' }, '日 ' + H(x.work[d]) + '/' + H(c.daySlots) + ' ', dd !== null ? (dd === 0 ? h('span', { class: 'bd ok', text: '契約どおり' }) : badge(dd, 'd')) : null,
       '　週 ' + H(x.total) + '/' + H(c.weekSlots) + ' ', badge(x.weekDiff, 'w'), x.over ? h('span', { class: 'bd ot', text: '残業 ' + H(x.over), title: 'この週の残業の合計（時間）' }) : null));
-    if (!p.masked) { var av = C.availOf(p, d); th.appendChild(h('div', { class: 'pt' }, h('span', { class: 'av', text: av ? '入れる ' + hm(av[0]) + '〜' + hm(av[1]) : 'この日は入れない' }), h('span', { class: 'av', text: '　契約 ' + H(c.daySlots) + 'h×' + c.days + '日' }))); }
+  }
+  /** 本部応援の行（名簿に無い・この日だけ）: 名前・本部応援・この日の時間 */
+  function fillGuest(p, bars) {
+    var tr = A.rowEls[p.id]; if (!tr) return;
+    var w = 0; bars.forEach(function (b) { if (b.st === p.id) w += C.workOf(b); });
+    var th = tr.cells[0], sig = 'g' + w + p.name;
+    if (th._sig === sig) return;
+    th._sig = sig; clear(th);
+    th.appendChild(h('div', { class: 'pn' }, h('span', { class: 'nm', text: p.name }), h('span', { class: 'cl', text: '本部応援' })));
+    th.appendChild(h('div', { class: 'pt' }, '日 ' + H(w) + 'h（この日だけ・名簿に入れない）'));
   }
   function badgeBar(el, b, sm, d, bars) {
     var old = el.querySelector('.bdg'); if (old) el.removeChild(old);
@@ -686,20 +831,110 @@
     if (ws.length) el.appendChild(h('span', { class: 'wn', text: '!', title: ws.map(function (v) { return v.msg; }).join('・') }));
     el.classList.toggle('hasw', ws.length > 0);   // 見張りの印があるときは、時刻の字を印の右から（重ねない）
   }
-  function fillTotals(sm, df, dq) {
+  /**
+   * 上の合計（1行）: 人時と足りない（日・週）と人件費。人時と人件費は帯の部門で数える（ほかの部門にも出る人は、その部門の帯だけ）。
+   * 本部応援は人時に入れ、人件費は店の社員の時給で別に出す。残業・契約の差は、その部門が本務の人。くわしくは押すと開く。
+   * 知らせ（責任者がいない・全員休憩・遅番なし）は赤い札で、押すとその時間へ。
+   */
+  function fillTotals(sm, df, dq, days) {
     var box = $('totals'); clear(box);
-    var ss = scopedSum(sm), dd = ss.days[A.day], wk = ss.week, lackN = 0, weekShort = 0, inScope = function (p) { return !A.dept || deptOfP(p) === A.dept; };
-    Object.keys(sm.persons).forEach(function (id) { var p = staffOf(id); if (p && !p.off && inScope(p) && sm.persons[id].weekDiff < 0) lackN++; });
+    var X = A.dept, ss = scopedSum(sm), dd = ss.days[A.day], wk = ss.week, lackN = 0, weekShort = 0;
+    Object.keys(sm.persons).forEach(function (id) { var p = A.pmap[id]; if (p && !p.off && (!X || deptOfP(p) === X) && sm.persons[id].weekDiff < 0) lackN++; });
     dq.forEach(function (q) { weekShort += q; });
-    box.appendChild(h('span', { class: 'tday' }, h('b', { text: (A.dept ? deptName(A.dept) + '　' : '') + C.DAYS[A.day] + '曜' }), '　人時 ', h('b', { text: H(dd.work) + 'h' }), '・残業 ', h('span', { class: dd.over ? 't-ot' : '', text: H(dd.over) + 'h' }), '・契約より短い ', h('span', { class: dd.under ? 't-less' : '', text: H(dd.under) + 'h' }), '・足りない ', h('span', { class: df.shortQ ? 't-short' : '', text: H(df.shortQ) + '人時' })));
-    box.appendChild(h('span', { class: 'tweek' }, h('b', { text: '週' }), '　人時 ', h('b', { text: H(wk.work) + 'h' }), '・残業 ', h('span', { class: wk.over ? 't-ot' : '', text: H(wk.over) + 'h' }), '・契約に足りない ', h('span', { class: wk.lack ? 't-less' : '', text: H(wk.lack) + 'h（' + lackN + '人）' }), '・足りない ', h('span', { class: weekShort ? 't-short' : '', text: H(weekShort) + '人時' })));
-    var lw = A.warn.filter(function (v) { return v.kind === 'lead' && v.d === A.day && (!A.dept || v.dept === A.dept); });
-    if (lw.length) box.appendChild(h('span', { class: 't-short tlead', text: lw.map(function (v) { return v.msg; }).join('　') }));
-    var wg = A.S.masters.wages && A.S.masters.wages.data;
-    if (can('money') && wg) {
-      var yen = 0; A.ctx.staff.forEach(function (p) { var x = sm.persons[p.id]; if (x && inScope(p)) yen += x.total / 4 * (wg[p.cls] || 0); });
-      box.appendChild(h('span', null, '人件費（目安・割増なし） ', h('b', { text: C.fmt(yen / 1000, 0) + '千円' })));
+    var wg = can('money') && A.S.masters.wages ? A.S.masters.wages.data : null;
+    var dW = 0, wW = 0, gD = 0, gW = 0, yen = 0, gyen = 0;
+    (days || A.W.days).forEach(function (bs, k) {
+      bs.forEach(function (b) {
+        if (X && barDeptOf(b) !== X) return;
+        var w = C.workOf(b), p = A.pmap[b.st]; if (!b.g && !p) return;
+        wW += w; if (k === A.day) dW += w;
+        if (b.g) { gW += w; if (k === A.day) gD += w; }
+        if (wg) { var r = Number(C.clsVal(wg, b.g ? '社員' : p.cls)) || 0; if (b.g) gyen += w / 4 * r; else yen += w / 4 * r; }
+      });
+    });
+    // 1行目: 日の人時（足りないは日の札にある）・週の人時と足りない・人件費・くわしく
+    var t1 = h('div', { class: 'trow' },
+      h('span', { class: 'tday' }, h('b', { text: (X ? deptName(X) + '・' : '') + C.DAYS[A.day] + '曜' }), ' 人時 ', h('b', { text: H(dW) + 'h' }), df.shortQ ? h('span', { class: 't-short', text: '・足りない ' + H(df.shortQ) }) : null),
+      h('span', { class: 'tsep' }), h('span', { class: 'tweek' }, h('b', { text: '週' }), ' 人時 ', h('b', { text: H(wW) + 'h' }), '・足りない ', h('span', { class: weekShort ? 't-short' : '', text: H(weekShort) + '人時' })),
+      wg ? h('span', { class: 'tsep' }) : null, wg ? h('span', { class: 'tyen' }, '人件費 ', h('b', { text: C.fmt((yen + gyen) / 1000, 0) + '千円' }), gyen ? '（うち本部応援 ' + C.fmt(gyen / 1000, 0) + '千円）' : '') : null,
+      h('button', { type: 'button', class: 'lnk tmore', 'aria-expanded': String(A.totOpen), onclick: function () { A.totOpen = !A.totOpen; savePref(); refreshCalc(); sizeWrap(); }, text: A.totOpen ? 'たたむ ▴' : 'くわしく ▾' }));
+    box.appendChild(t1);
+    if (A.totOpen) {
+      box.appendChild(h('div', { class: 'trow more' }, h('b', { text: C.DAYS[A.day] + '曜' }), '　残業 ', h('span', { class: dd.over ? 't-ot' : '', text: H(dd.over) + 'h' }), '・契約より短い ', h('span', { class: dd.under ? 't-less' : '', text: H(dd.under) + 'h' }), gD ? '・本部応援 ' + H(gD) + 'h' : '',
+        h('span', { class: 'tsep' }), h('b', { text: '週' }), '　残業 ', h('span', { class: wk.over ? 't-ot' : '', text: H(wk.over) + 'h' }), '・契約に足りない ', h('span', { class: wk.lack ? 't-less' : '', text: H(wk.lack) + 'h（' + lackN + '人）' }), gW ? '・本部応援 ' + H(gW) + 'h' : '',
+        wg ? h('span', { class: 'tsep' }) : null, wg ? '人件費は目安（割増なし・本部応援は店の社員の時給）' : null));
     }
+    // 知らせの札（赤）: この日・この部門
+    var al = h('span', { class: 'talert' });
+    A.warn.filter(function (v) { return (v.kind === 'lead' || v.kind === 'gone') && v.d === A.day && (!X || v.dept === X); }).forEach(function (v) {
+      al.appendChild(h('button', { type: 'button', class: 'achip ' + v.kind, text: v.msg, title: '押すとその時間へ', onclick: function () { goTime(v.ranges && v.ranges[0]); } }));
+    });
+    if (lateOn()) { var lb = C.lateBars(days ? days[A.day] : dayBars(A.day), A.ctx); if (lb && !lb.length && dayBars(A.day).length) al.appendChild(h('button', { type: 'button', class: 'achip late', text: '遅番なし（閉店まで事務所にいる人がいない）', onclick: function () { goTime([A.ctx.store.close - 4, A.ctx.store.close]); } })); }
+    if (al.children.length) t1.appendChild(al);
+  }
+  /** 知らせの時間へ: 表を横に送って、合計の行のそのますを光らせる */
+  function goTime(r) {
+    if (!r) return;
+    var wrap = $('gridwrap'), x = (r[0] - A.t0) * A.w;
+    wrap.scrollLeft = Math.max(0, x - (wrap.clientWidth - A.lc) / 3);
+    var row = (A.strip[SUM.id] || {}), cells = row.sum || row.df || row.c1 || [];
+    for (var t = r[0]; t < r[1]; t++) { var c = cells[t - A.t0]; if (c) flash(c); }
+  }
+  /** ほかの部門の帯を押した: その部門の表へ・その帯を選ぶ */
+  function goDeptBar(b) {
+    var bd = barDeptOf(b), t0 = performance.now();
+    if (!deptChoices().some(function (x) { return x.id === bd; })) return;
+    pushHist(); A.dept = bd; A.sel = b.id; A.brush = null; A.place = null;
+    savePref(); renderDeptSel(); renderChips(); renderShift();
+    var el = A.barEls[b.id]; if (el) { el.scrollIntoView({ block: 'center', inline: 'nearest' }); el.focus({ preventScroll: true }); }
+    mark('ほかの部門の帯へ', performance.now() - t0);
+    toast(deptName(bd) + 'の表です');
+  }
+
+  // ---- 本部応援（その日だけ・名簿に入れない・その部門の人時に数える。置けるのは店長とその部門のチーフ＝窓口も確かめる）
+  function canAddGuest() { return !!A.W && !!A.dept && can('edit') && myDept(A.dept); }
+  function guestNames() {
+    var m = {}; Object.keys(A.weeks || {}).forEach(function (wk) { var w = A.weeks[wk]; ((w && w.days) || []).forEach(function (bs) { (bs || []).forEach(function (b) { if (b.g && b.g.n && b.g.n !== '本部応援') m[b.g.n] = true; }); }); });
+    if (A.W) A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.g && b.g.n) m[b.g.n] = true; }); });
+    return Object.keys(m);
+  }
+  function guestRow() {
+    var td = h('td', { class: 'lane gadd', colspan: A.segs.length });
+    var btn = h('button', { type: 'button', class: 'btn sm', id: 'guestAdd', text: '＋ 本部応援（' + deptName(A.dept) + '・' + C.DAYS[A.day] + '曜だけ）', onclick: function () { openGuest(td); } });
+    td.appendChild(btn);
+    return h('tr', { class: 'gaddrow' }, h('th', { class: 'lc', scope: 'row' }, h('span', { class: 'note', text: '名簿にない人' })), td);
+  }
+  function openGuest(td) {
+    clear(td);
+    var sp = spanOf(A.dept), s0 = Math.max(A.t0, sp[0]), e0 = Math.min(A.t1, s0 + 32);
+    var nm = h('input', { type: 'text', id: 'guestName', maxlength: '20', placeholder: '名前（例: 本部 山田）', 'aria-label': '本部応援の人の名前', autocomplete: 'off' });
+    var sug = h('span', { class: 'gsug', id: 'guestSug' });
+    var ss = timeSelect(s0, A.t0, A.t1 - 1, function (v) { s0 = v; }, '始めの時刻'), es = timeSelect(e0, A.t0 + 1, A.t1, function (v) { e0 = v; }, '終わりの時刻');
+    function suggest() {   // 書き方のゆれを吸収して、前に来た人の名前を出す
+      clear(sug); var v = nm.value.trim(); if (!v) return;
+      var k = keyOf(v), terms = SN ? SN.terms(v) : null;
+      guestNames().filter(function (n) { var kn = keyOf(n); return kn !== k && (kn.indexOf(k) >= 0 || (terms && SN.hit(kn, terms))); }).slice(0, 5).forEach(function (n) {
+        sug.appendChild(h('button', { type: 'button', class: 'lnk', text: n, onclick: function () { nm.value = n; clear(sug); } }));
+      });
+    }
+    nm.addEventListener('input', suggest);
+    function add() {
+      var n = C.cleanText(nm.value, 20); if (!n) { toast('名前を入れます'); nm.focus(); return; }
+      if (e0 <= s0) { toast('終わりを始めより後にします'); return; }
+      var t0 = performance.now(), reg = A.dept === 'reg' ? C.regTask(activeTasks()) : null;
+      var st = 'g_' + (Date.now().toString(36) + Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9]/g, '').slice(0, 14);
+      var b = C.fixBreak({ id: barId(), st: st, s: s0, e: e0, b: -1, bl: 0, segs: [{ s: s0, e: e0, t: reg ? reg.id : '' }], fix: true, g: { n: n, d: A.dept } }, A.ctx.P);
+      var bw = C.brkWin(b, b.bl, A.dmap[A.dept]); if (bw && (b.b < bw[0] || b.b > bw[1])) b = C.moveBreak(b, Math.max(bw[0], Math.min(bw[1], b.b)) - b.b);
+      var d = A.day;
+      change(function (days) { days[d].push(b); days[d].sort(function (x, y) { return x.s - y.s; }); return [d]; }, '本部応援');
+      renderShift(); mark('本部応援を置く', performance.now() - t0);
+      undoToast(n + 'さん（本部応援）を ' + hm(s0) + '〜' + hm(e0) + ' に置きました');
+    }
+    nm.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    td.appendChild(h('div', { class: 'gform' }, h('b', { text: '本部応援' }), nm, '始め', ss, '終わり', es,
+      h('button', { type: 'button', class: 'btn sm pri', id: 'guestOk', text: '置く', onclick: add }),
+      h('button', { type: 'button', class: 'btn sm', text: 'やめる', onclick: function () { renderShift(); } }), sug));
+    nm.focus();
   }
 
   // ================================================================ 直す（どの道も、ここを通る）
@@ -722,11 +957,12 @@
   /** 帯を置き換える（日・人を替えるときも）。重なる・枠の外なら置かずに理由を返す。手で直した帯は fix（提案で上書きしない） */
   function putBar(id, nb, toDay, label) {
     var f = findBar(id); if (!f) return '帯が見つかりません';
-    if (!canBar(f.b) || !canP(staffOf(nb.st))) return 'ほかの部門の人の帯は直せません';
+    if (C.GUEST_RE.test(nb.st) !== !!nb.g || (f.b.g && nb.st !== f.b.st)) return '本部応援の帯は、ほかの人の行へ動かせません';
+    if (!canBar(f.b) || !canP(staffOf(nb.st)) || !canBar(nb)) return 'ほかの部門の帯は直せません';
     var d2 = toDay === undefined ? f.d : toDay;
     nb = C.clone(nb); nb.id = id; nb.fix = true;
     if (!inRange(nb)) return '表の時間の外です';
-    if (overlaps(A.W.days[d2], nb, id)) return '同じ人の帯と重なります';
+    var ov = clashMsg(A.W.days[d2], nb, id); if (ov) return ov;
     if (d2 === f.d && same(nb, f.b)) return '';
     change(function (days) {
       days[f.d].splice(f.i, 1);
@@ -735,22 +971,39 @@
     }, label);
     return '';
   }
-  function firstTask(p) {
+  /** 同じ人の帯と重なるか（1人の帯は1組＝同じ時間に2つの部門へは置けない）。重なれば理由を1行で */
+  function clashMsg(bars, nb, skipId) {
+    var o = null; bars.forEach(function (x) { if (!o && x.id !== skipId && x.st === nb.st && x.s < nb.e && nb.s < x.e) o = x; });
+    if (!o) return '';
+    var od = barDeptOf(o), nd = C.barDept(nb, A.pmap[nb.st], A.td);
+    return od !== nd ? '同じ時間に' + deptName(od) + 'の帯があります（1人は同じ時間に1つの部門だけ）' : '同じ人の帯と重なります';
+  }
+  /** 置くときの持ち場: 部門の表＝その部門のできる持ち場（無ければ空欄＝部門だけ）・全部の部門＝前のまま */
+  function firstTask(p, X) {
     var act = activeTasks(), mine = act.filter(function (t) { return (p.jobs || []).indexOf(t.id) >= 0; });
+    if (X) {
+      var mx = mine.filter(function (t) { return deptOfT(t) === X; });
+      var tx = mx.filter(function (x) { return x.kind === 'reg'; })[0] || mx[0] || (X === 'reg' ? C.regTask(act) : null);
+      return tx ? tx.id : '';
+    }
     var t = mine.filter(function (x) { return x.kind === 'reg'; })[0] || mine[0] || C.regTask(act) || act[0];
     return t ? t.id : '';
   }
   function contractBar(pid, s, id) {
     var p = staffOf(pid); if (!p) return null;
-    var c = C.contractOf(p, A.ctx.P), L2 = C.lenForWork(c.daySlots, A.ctx.P);
+    var X = A.dept || '', c = C.contractOf(p, A.ctx.P), L2 = C.lenForWork(c.daySlots, A.ctx.P);
     s = Math.max(A.t0, Math.min(s, A.t1 - L2));
-    return C.makeBar({ id: id, st: pid, s: s, W: c.daySlots, task: firstTask(p) }, A.ctx.P);
+    var tk = firstTask(p, X), b = C.makeBar({ id: id, st: pid, s: s, W: c.daySlots, task: tk }, A.ctx.P);
+    if (!tk) b.d = X || deptOfP(p);   // 持ち場は空欄（部門だけ）
+    var bw = C.brkWin(b, b.bl, A.dmap[C.barDept(b, p, A.td)]);   // 休憩は部門の休憩の時間の中へ（12:00〜14:00 など）
+    if (bw && (b.b < bw[0] || b.b > bw[1])) b = C.moveBreak(b, Math.max(bw[0], Math.min(bw[1], b.b)) - b.b);
+    return b;
   }
   function placeFor(pid, s, d) {
     var b = contractBar(pid, s, barId()); if (!b) return '人が見つかりません';
     b.fix = true;
     if (!inRange(b)) return '表の時間の外です';
-    if (overlaps(A.W.days[d], b, null)) return '同じ人の帯と重なります';
+    var ov = clashMsg(A.W.days[d], b, null); if (ov) return ov;
     change(function (days) { days[d].push(b); days[d].sort(function (x, y) { return x.s - y.s; }); return [d]; }, '置く');
     return '';
   }
@@ -783,10 +1036,11 @@
     if (!A.W || !can('edit')) return;
     var t0 = performance.now();
     var ctx = { store: A.ctx.store, org: A.ctx.org, tasks: A.ctx.tasks, staff: A.ctx.staff.filter(function (p) { return !p.off; }), rules: A.ctx.rules, pos: A.ctx.pos, P: A.ctx.P };
-    var only = (A.dept || A.S.depts) ? editScope() : null;
+    var only = (A.dept || A.S.depts) ? editScope(true) : null;
     if ((A.dept || A.S.depts) && !only) { toast('置き直せる人がいません（自分の部門を選びます）'); return; }
-    var keep = 0; A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.fix && (!only || only[b.st])) keep++; }); });
-    var out = C.propose(ctx, { days: A.W.days }, function () { return barId(); }, only ? { only: only } : undefined);
+    var keep = 0; A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.fix && (!only || only[b.st]) && (!A.dept || barDeptOf(b) === A.dept)) keep++; }); });
+    // 部門の表: その部門の人を、その部門の持ち場（と部門の合計）だけで置き直す。同じ人のほかの部門の帯はそのまま
+    var out = C.propose(ctx, { days: A.W.days }, function () { return barId(); }, only ? { only: only, dept: A.dept || undefined } : undefined);
     var changed = [];
     for (var d = 0; d < 7; d++) if (!same(out[d], A.W.days[d])) changed.push(d);
     if (changed.length) change(function (days) { changed.forEach(function (k) { days[k] = out[k]; }); return changed; }, '提案');
@@ -798,7 +1052,8 @@
   });
 
   // ================================================================ 写す（直せる人・選んだ部門の人の帯だけを置き換える。2回写しても同じ）
-  function editScope() { var m = {}, n = 0; A.ctx.staff.forEach(function (p) { if (canP(p) && (!A.dept || deptOfP(p) === A.dept)) { m[p.id] = true; n++; } }); return n ? m : null; }
+  /** 直せる人（部門の表＝その部門に出る人。home＝その部門が本務の人だけ＝提案で置く人） */
+  function editScope(home) { var m = {}, n = 0; A.ctx.staff.forEach(function (p) { if (canP(p) && (!home || !A.dept || deptOfP(p) === A.dept)) { m[p.id] = true; n++; } }); return n ? m : null; }
   function scopeName() { return A.dept ? deptName(A.dept) + 'の人' : A.S.depts ? A.S.depts.map(deptName).join('・') + 'の人' : '全部の部門の人'; }
   function mineDept() { return A.dept && myDept(A.dept) ? A.dept : (A.S.depts && A.S.depts.length === 1 ? A.S.depts[0] : ''); }
   var COPY = [
@@ -826,6 +1081,11 @@
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); var n = bs[(k + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length]; if (n) n.focus(); }
   });
   document.addEventListener('pointerdown', function (e) { if (!$('copyMenu').hidden && !e.target.closest('#copyMenu') && !e.target.closest('#copyBtn')) closeCopyMenu(); });
+  // 凡例: 釦で開く（作業の色は左の作業の札と同じ＝出さない）。外を押す・Esc で閉じる
+  function closeLegend() { $('legendPop').hidden = true; $('legendBtn').setAttribute('aria-expanded', 'false'); }
+  $('legendBtn').addEventListener('click', function () { var on = $('legendPop').hidden; if (on) renderLegend(); $('legendPop').hidden = !on; this.setAttribute('aria-expanded', String(on)); });
+  document.addEventListener('pointerdown', function (e) { if (!$('legendPop').hidden && !e.target.closest('#legendPop') && !e.target.closest('#legendBtn')) closeLegend(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('legendPop').hidden) { closeLegend(); $('legendBtn').focus(); } });
   async function loadMine() {
     var code = A.code; A.mine = 'loading';
     try { var r = await callGAS('getMine', { store: code }); if (A.code === code) A.mine = r.mine || {}; }
@@ -834,7 +1094,7 @@
   }
   async function saveMine() {
     var dm = mineDept(); if (!dm) { toast('部門を選んでから'); return; }
-    var days = A.W.days.map(function (bs) { return bs.filter(function (b) { var p = staffOf(b.st); return p && deptOfP(p) === dm; }).map(function (b) { var c = C.clone(b); delete c._keep; return c; }); });
+    var days = A.W.days.map(function (bs) { return bs.filter(function (b) { return !b.g && A.pmap[b.st] && barDeptOf(b) === dm; }).map(function (b) { var c = C.clone(b); delete c._keep; return c; }); });
     var n = days.reduce(function (a, b) { return a + b.length; }, 0);
     if (!n) { toast(deptName(dm) + 'の帯がまだありません'); return; }
     setSave('busy', '自分の既定を保存中…');
@@ -853,7 +1113,7 @@
     if (c.k === 'mine') {
       var dm = mineDept(), mm = A.mine && typeof A.mine === 'object' ? A.mine[dm] : null;
       if (!mm) { toast('自分の既定はまだありません。「いまの形を自分の既定にする」で作ります。'); return; }
-      scope = {}; A.ctx.staff.forEach(function (p) { if (canP(p) && deptOfP(p) === dm) scope[p.id] = true; });
+      scope = {}; A.ctx.staff.forEach(function (p) { if (can('edit') && !p.masked && myDept(dm) && C.deptsOf(p, A.td).indexOf(dm) >= 0) scope[p.id] = true; });
       src = mm.days; tag = 'mine|' + dm; from = '自分の既定（' + deptName(dm) + '）';
     } else {
       var wk = c.wk(); from = wkText(wk); tag = wk;
@@ -868,7 +1128,8 @@
     }
     if (!scope || !Object.keys(scope).length) { toast('写せる人がいません（自分の部門を選びます）'); return; }
     var t0 = performance.now(), before = snap();
-    var r = C.copyWeek(A.W.days, src, A.ctx, scope, tag), changed = [];
+    var cd = c.k === 'mine' ? mineDept() : A.dept || undefined;   // 部門の表＝その部門の帯だけを写す（同じ人のほかの部門の帯はそのまま）
+    var r = C.copyWeek(A.W.days, src, A.ctx, scope, tag, cd), changed = [];
     // 写す元に写せる帯が無い（空の週・いない人だけ）ときは、いまの週を消さずに知らせるだけ
     if (!r.placed) { toast(from + 'に、写せる帯がありません' + (r.gone.length ? '（いない人の帯だけ）' : '') + '。いまの週はそのままです。'); return; }
     for (var d = 0; d < 7; d++) if (!same(r.days[d], A.W.days[d])) changed.push(d);
@@ -887,6 +1148,7 @@
     box.appendChild(h('div', { class: 'ch' }, h('b', { text: n ? from + 'から写しました' : from + 'と同じ形です（変えていません）' }), '（' + scopeName() + '・' + r.placed + ' 本）'));
     var lines = [];
     if (r.gone.length) lines.push(['いない人（置かなかった）', r.gone.map(function (g) { return { t: nm(g.st) + '（' + C.DAYS[g.d] + '）' }; })]);
+    if (r.clash && r.clash.length) lines.push(['ほかの部門の帯と重なる（写さなかった）', r.clash.map(function (g) { return { t: nm(g.st) + '（' + C.DAYS[g.d] + '）', fn: go(g.d, null, g.st) }; })]);
     if (r.unavail.length) lines.push(['入れない日・時間', r.unavail.map(function (w) { return { t: nm(w.st) + '（' + C.DAYS[w.d] + '）', fn: go(w.d, w.id) }; })]);
     if (r.over.length) lines.push(['週の契約を超える', r.over.map(function (o) { return { t: nm(o.st) + ' ＋' + H(o.q) + 'h', fn: go(dayOf(o.st), null, o.st) }; })]);
     var sq = []; r.shortQ.forEach(function (q, d) { if (q) sq.push({ t: C.DAYS[d] + ' ' + H(q) + '人時', fn: go(d) }); });
@@ -924,7 +1186,7 @@
     $('postTitle').textContent = (A.S.store.name || A.code) + '　' + C.dayLabel(A.week, A.day) + (A.dept ? '　' + deptName(A.dept) : '');
     var wrap = $('postWrap'), chips = $('postChips'); clear(wrap); clear(chips);
     if (!A.W) { wrap.appendChild(h('p', { class: 'loading' }, h('span', { class: 'spin' }), '週を読み込み中…')); return; }
-    var st = A.ctx.store, a = st.open - (st.open % 2), z = st.close + (st.close % 2), bars = dayBars(A.day), rows = A.postRows = postRows();
+    var st = A.ctx.store, sp = rowSpan(SUM), a = sp[0] - (sp[0] % 2), z = sp[1] + (sp[1] % 2), bars = dayBars(A.day), rows = A.postRows = postRows();
     var cell = {};
     bars.forEach(function (b) {
       var p = staffOf(b.st); if (!p) return;
@@ -939,7 +1201,7 @@
       var tr = h('tr', { 'data-r': String(i) }, h('th', { class: 'stick', scope: 'row' }, h('span', { class: 'sw', style: { background: r.t.color } }), r.label));
       for (var t2 = a; t2 < z; t2 += 2) {
         var l = cell[r.t.id + '#' + (r.no || '') + '#' + t2] || [];
-        tr.appendChild(h('td', { 'data-r': String(i), 'data-t': String(t2), class: (t2 < st.open || t2 >= st.close ? 'closed' : '') + (l.length > 1 ? ' many' : ''), text: l.join('・') }));
+        tr.appendChild(h('td', { 'data-r': String(i), 'data-t': String(t2), class: (t2 < sp[0] || t2 >= sp[1] ? 'closed' : '') + (l.length > 1 ? ' many' : ''), text: l.join('・') }));
       }
       tb.appendChild(tr);
     });
@@ -948,7 +1210,7 @@
     // 人の札（この日に帯がある・直せる人）
     var seen = {};
     if (can('edit')) bars.forEach(function (b) {
-      var p = staffOf(b.st); if (!p || seen[p.id] || !canP(p) || (A.dept && deptOfP(p) !== A.dept)) return; seen[p.id] = true;
+      var p = staffOf(b.st); if (!p || seen[p.id] || !canP(p) || (A.dept && barDeptOf(b) !== A.dept)) return; seen[p.id] = true;
       var dd = A.dmap[deptOfP(p)];
       chips.appendChild(h('button', { type: 'button', class: 'pchip', 'data-pid': p.id, 'aria-pressed': String(A.pchip === p.id), style: { boxShadow: 'inset 5px 0 0 ' + (dd ? dd.color : '#888') }, title: '持っていって離す＝そこから30分。押して選んでから、ますを押しても同じ', text: p.name }));
     });
@@ -1007,21 +1269,30 @@
   /** その週の7日（いま開いている週は手元の物＝保存の前でも同じ。ほかは窓口から読んだ物） */
   function monWeek(wk) { if (A.W && A.week === wk) return A.W; return (A.mon && A.mon.weeks[wk]) || null; }
   function monPeople() {
-    var used = {};
+    var used = {}, X = A.dept;
     C.monthWeeks(A.month).forEach(function (wk) { var w = monWeek(wk); if (w) w.days.forEach(function (bars) { bars.forEach(function (b) { used[b.st] = true; }); }); });
-    var o = deptOrder();
-    return A.ctx.staff.map(function (p, i) { return [p, i]; })
-      .filter(function (x) { var p = x[0]; return (!p.off || used[p.id]) && (!A.dept || deptOfP(p) === A.dept); })
-      .sort(function (a, b) { return A.dept ? a[1] - b[1] : ((o[deptOfP(a[0])] || 0) - (o[deptOfP(b[0])] || 0)) || a[1] - b[1]; })
-      .map(function (x) { return x[0]; });
+    var o = deptOrder(), list = A.ctx.staff.filter(function (p) { return (!p.off || used[p.id]) && (!X || C.deptsOf(p, A.td).indexOf(X) >= 0); });
+    if (X) return list.filter(function (p) { return deptOfP(p) === X; }).concat(list.filter(function (p) { return deptOfP(p) !== X; }));
+    return list.map(function (p, i) { return [p, i]; }).sort(function (a, b) { return ((o[deptOfP(a[0])] || 0) - (o[deptOfP(b[0])] || 0)) || a[1] - b[1]; }).map(function (x) { return x[0]; });
   }
+  /** 塗り分け → 名前と色（持ち場が空欄の帯＝部門の名前と色） */
+  function partLook(g) {
+    var t = g.t ? taskOf(g.t) : null;
+    if (t) return { name: C.postLabel(t, g.no), short: t.name, color: t.color };
+    var dp = A.dmap[g.d];
+    return { name: deptName(g.d) + '（持ち場なし）', short: deptName(g.d), color: dp ? dp.color : '#94a3b8' };
+  }
+  /** その日の本部応援の帯（部門の表＝その部門だけ） */
+  function monGuests(bars) { return (bars || []).filter(function (b) { return b.g && (!A.dept || b.g.d === A.dept); }).sort(function (a, b) { return a.s - b.s; }); }
+  /** その人のその日の、いまの部門でない帯の部門（部門の表で、ほかの部門に入っている日） */
+  function monOther(bars, pid) { var ds = []; (bars || []).forEach(function (b) { if (b.st !== pid) return; var d = barDeptOf(b); if (d !== A.dept && ds.indexOf(d) < 0) ds.push(d); }); return ds; }
   /** 15分の番号 → 「9」「9:30」（ますの中は短く） */
   function hc(t) { var m = Math.round(t * 15); return Math.floor(m / 60) + (m % 60 ? ':' + (m % 60 < 10 ? '0' : '') + (m % 60) : ''); }
   function monLabel(m) { return Number(m.slice(0, 4)) + '年' + Number(m.slice(5, 7)) + '月'; }
   function segBar(pd, cls) {
     var st = A.ctx.store, a = Math.min(st.open, pd.s), z = Math.max(st.close, pd.e), L = Math.max(1, z - a);
-    var tl = h('span', { class: cls, role: 'img', 'aria-label': pd.parts.map(function (g) { var t = taskOf(g.t); return (t ? t.name : '?') + ' ' + hm(g.s) + '〜' + hm(g.e); }).join('、') });
-    pd.parts.forEach(function (g) { var t = taskOf(g.t); tl.appendChild(h('span', { class: 'sg', style: { left: ((g.s - a) / L * 100) + '%', width: ((g.e - g.s) / L * 100) + '%', background: t ? t.color : '#94a3b8' } })); });
+    var tl = h('span', { class: cls, role: 'img', 'aria-label': pd.parts.map(function (g) { return partLook(g).name + ' ' + hm(g.s) + '〜' + hm(g.e); }).join('、') });
+    pd.parts.forEach(function (g) { tl.appendChild(h('span', { class: 'sg', style: { left: ((g.s - a) / L * 100) + '%', width: ((g.e - g.s) / L * 100) + '%', background: partLook(g).color } })); });
     pd.brk.forEach(function (x) { tl.appendChild(h('span', { class: 'bk', style: { left: ((x.s - a) / L * 100) + '%', width: ((x.e - x.s) / L * 100) + '%' } })); });
     return { el: tl, a: a, z: z };
   }
@@ -1082,25 +1353,52 @@
         h('button', { type: 'button', class: 'dh', 'data-date': x.date, title: x.n + '日の週の表を開く', 'aria-label': mo + '月' + x.n + '日（' + C.DAYS[x.d] + '）の週の表を開く' }, h('b', { text: String(x.n) }), h('i', { text: C.DAYS[x.d] }))));
     });
     hr.appendChild(h('th', { scope: 'col', class: 'sm', text: '日数' })); hr.appendChild(h('th', { scope: 'col', class: 'sm', text: '時間' }));
-    var tb = h('tbody'), cnt = ds.map(function () { return 0; }), prev = null;
+    var tb = h('tbody'), cnt = ds.map(function () { return 0; }), prev = null, X = A.dept;
+    // 日ごとの帯を人で分けておく（人×日のたびに、その日の帯を全部見ない）
+    var byP = ds.map(function (x) { var w = monWeek(x.week), m = {}; if (w) (w.days[x.d] || []).forEach(function (b) { (m[b.st] || (m[b.st] = [])).push(b); }); return w ? m : null; });
     ps.forEach(function (p) {
-      if (!A.dept && deptOfP(p) !== prev) { var dd0 = A.dmap[deptOfP(p)]; tb.appendChild(h('tr', { class: 'pg' }, h('th', { class: 'stick', colspan: ncol, style: { boxShadow: 'inset 6px 0 0 ' + (dd0 ? dd0.color : '#888') }, text: deptName(deptOfP(p)) }))); }
-      prev = deptOfP(p);
+      var gk = X ? (deptOfP(p) === X ? X : '+') : deptOfP(p);   // 部門の表: その部門の人 → ほかの部門から入る人
+      if (gk !== prev && (!X || gk === '+')) { var dd0 = A.dmap[gk]; tb.appendChild(h('tr', { class: 'pg' }, h('th', { class: 'stick', colspan: ncol, style: { boxShadow: 'inset 6px 0 0 ' + (dd0 ? dd0.color : '#94a3b8') } }, h('span', { class: 'pgl', text: gk === '+' ? 'ほかの部門から入る人' : deptName(gk) })))); }
+      prev = gk;
       var dd = A.dmap[deptOfP(p)], n = 0, work = 0;
       var tr = h('tr', { 'data-pid': p.id }, h('th', { class: 'stick', scope: 'row', style: { boxShadow: 'inset 4px 0 0 ' + (dd ? dd.color : '#888') } },
-        h('button', { type: 'button', class: 'pn1', 'data-pid': p.id, title: p.name + 'さんの1か月を見る', text: p.name })));
+        h('button', { type: 'button', class: 'pn1', 'data-pid': p.id, title: p.name + 'さんの1か月を見る', text: p.name }),
+        X && deptOfP(p) !== X ? h('span', { class: 'pdn', text: deptName(deptOfP(p)) }) : null));
       ds.forEach(function (x, i) {
-        var w = monWeek(x.week), pd = w ? C.personDay(w.days[x.d], p.id) : null, on = !!(sel && sel.pid === p.id && sel.date === x.date);
+        var bars = byP[i] ? byP[i][p.id] || [] : null, pd = bars && bars.length ? C.personDay(bars, p.id, barDeptOf, X || undefined) : null, on = !!(sel && sel.pid === p.id && sel.date === x.date);
+        var od = !pd && X && bars && bars.length ? monOther(bars, p.id) : [];   // 部門の表: この日はほかの部門だけに入る＝薄い字で部門の名前
         if (pd) { n++; work += pd.work; cnt[i]++; }
-        tr.appendChild(h('td', { class: (pd ? 'w' : '') + (x.d >= 5 ? ' we' : '') + (on ? ' on' : '') },
-          h('button', { type: 'button', class: 'mc', 'data-pid': p.id, 'data-date': x.date, 'aria-pressed': String(on), 'aria-label': p.name + ' ' + x.n + '日 ' + (pd ? hm(pd.s) + '〜' + hm(pd.e) : '入っていない') },
-            pd ? [h('b', { text: hc(pd.s) }), h('i', { text: hc(pd.e) })] : null)));
+        tr.appendChild(h('td', { class: (pd ? 'w' : od.length ? 'oth' : '') + (x.d >= 5 ? ' we' : '') + (on ? ' on' : '') },
+          h('button', { type: 'button', class: 'mc', 'data-pid': p.id, 'data-date': x.date, 'aria-pressed': String(on), 'aria-label': p.name + ' ' + x.n + '日 ' + (pd ? hm(pd.s) + '〜' + hm(pd.e) : od.length ? od.map(deptName).join('・') + 'に入る' : '入っていない') },
+            pd ? [h('b', { text: hc(pd.s) }), h('i', { text: hc(pd.e) })] : od.length ? h('i', { text: (A.dmap[od[0]] && A.dmap[od[0]].short) || deptName(od[0]) }) : null)));
       });
       tr.appendChild(h('td', { class: 'num', text: String(n) })); tr.appendChild(h('td', { class: 'num', text: H(work) }));
       tb.appendChild(tr);
       if (sel && sel.pid === p.id) tb.appendChild(h('tr', { class: 'mdet' }, h('td', { colspan: ncol }, dayDetail(p, sel.date))));
     });
     if (!ps.length) tb.appendChild(h('tr', null, h('td', { colspan: ncol, text: 'この部門には、まだ人がいません（人と持ち場で足します）。' })));
+    // 本部応援（その日だけ・名簿に無い）: 日ごとの人数。押すと名前と時刻
+    var gs = ds.map(function (x) { var w = monWeek(x.week); return w ? monGuests(w.days[x.d]) : []; });
+    if (gs.some(function (l) { return l.length; })) {
+      var gr = h('tr', { class: 'sumr grow', 'data-pid': '@g' }, h('th', { class: 'stick', scope: 'row', text: '本部応援' }));
+      ds.forEach(function (x, i) {
+        var l = gs[i], on = !!(sel && sel.pid === '@g' && sel.date === x.date); cnt[i] += l.length;
+        gr.appendChild(h('td', { class: (l.length ? 'w' : '') + (x.d >= 5 ? ' we' : '') + (on ? ' on' : '') }, l.length ? h('button', { type: 'button', class: 'mc', 'data-pid': '@g', 'data-date': x.date, 'aria-pressed': String(on), 'aria-label': x.n + '日 本部応援 ' + l.length + '人', title: l.map(function (b) { return b.g.n; }).join('・') }, h('b', { text: l.length + '人' })) : null));
+      });
+      gr.appendChild(h('td')); gr.appendChild(h('td'));
+      tb.appendChild(gr);
+      if (sel && sel.pid === '@g') tb.appendChild(h('tr', { class: 'mdet' }, h('td', { colspan: ncol }, guestDetail(sel.date))));
+    }
+    // 遅番（事務所の表と全部の部門）: 閉店までの事務所の帯の人。帯のある日にいなければ赤
+    if (lateOn()) {
+      var lr = h('tr', { class: 'sumr late' }, h('th', { class: 'stick', scope: 'row', text: '遅番' }));
+      ds.forEach(function (x) {
+        var w = monWeek(x.week), bars = w ? w.days[x.d] : [], lb = bars.length ? C.lateBars(bars, A.ctx) || [] : null;
+        lr.appendChild(h('td', { class: 'lt' + (lb && !lb.length ? ' bad' : '') + (x.d >= 5 ? ' we' : ''), title: lb && lb.length ? '遅番 ' + lateNames(lb) : '', text: lb ? (lb.length ? lateNames(lb) : 'なし') : '' }));
+      });
+      lr.appendChild(h('td')); lr.appendChild(h('td'));
+      tb.appendChild(lr);
+    }
     var fr = h('tr', { class: 'tot' }, h('th', { class: 'stick', scope: 'row', text: '出勤の人数' }));
     cnt.forEach(function (c, i) { fr.appendChild(h('td', { class: 'num' + (ds[i].d >= 5 ? ' we' : ''), text: c ? String(c) : '' })); });
     fr.appendChild(h('td')); fr.appendChild(h('td'));
@@ -1109,7 +1407,8 @@
   }
   /** 1人の1日（時刻・作業・休憩）。押したますの行のすぐ下に出す */
   function dayDetail(p, date) {
-    var dp = dateParts(date), w = monWeek(dp.week), pd = w ? C.personDay(w.days[dp.d], p.id) : null, lab = C.dayLabel(dp.week, dp.d);
+    var dp = dateParts(date), w = monWeek(dp.week), pd = w ? C.personDay(w.days[dp.d], p.id, barDeptOf) : null, lab = C.dayLabel(dp.week, dp.d);
+    var many = pd && pd.parts.some(function (g) { return g.d !== pd.parts[0].d; });
     var box = h('div', { class: 'mdp', id: 'monDetail' });
     box.appendChild(h('div', { class: 'info' }, h('b', { text: p.name + 'さん　' + lab }),
       pd ? '　' + hm(pd.s) + '〜' + hm(pd.e) + '　実働 ' + H(pd.work) + ' 時間' + (pd.brk.length ? '（休憩 ' + pd.brk.map(function (x) { return hm(x.s) + '〜' + hm(x.e); }).join('・') + '）' : '') : '　入っていません'));
@@ -1117,13 +1416,26 @@
       var sb = segBar(pd, 'mtl');
       box.appendChild(h('div', { class: 'mtlw' }, h('span', { class: 'ax', text: hm(sb.a) }), sb.el, h('span', { class: 'ax', text: hm(sb.z) })));
       var ul = h('ul', { class: 'mparts' });
-      pd.parts.forEach(function (g) { var t = taskOf(g.t); ul.appendChild(h('li', null, h('span', { class: 'sw', style: { background: t ? t.color : '#94a3b8' } }), C.postLabel(t, g.no) + '　' + hm(g.s) + '〜' + hm(g.e))); });
+      pd.parts.forEach(function (g) { var l = partLook(g); ul.appendChild(h('li', { class: A.dept && g.d !== A.dept ? 'oth' : '' }, h('span', { class: 'sw', style: { background: l.color } }), ((many || (A.dept && g.d !== A.dept)) && g.t ? deptName(g.d) + '・' : '') + l.name + '　' + hm(g.s) + '〜' + hm(g.e))); });
       box.appendChild(ul);
     }
     box.appendChild(h('div', { class: 'row' },
-      h('button', { type: 'button', class: 'btn sm pri', text: '週の表で開く（' + lab + '）→', onclick: function () { openDay(date, p.id); } }),
+      h('button', { type: 'button', class: 'btn sm pri', text: lab + 'を週の表で開く →', onclick: function () { openDay(date, p.id); } }),
       h('button', { type: 'button', class: 'btn sm', text: p.name + 'さんの1か月', onclick: function () { pushHist(); A.monP = p.id; A.monSel = null; drawMonth(); window.scrollTo(0, 0); } }),
       h('button', { type: 'button', class: 'btn sm', text: '閉じる', onclick: function () { A.monSel = null; drawMonth(); var b = document.querySelector('#monTable button.mc[data-pid="' + p.id + '"][data-date="' + date + '"]'); if (b) b.focus({ preventScroll: true }); } })));
+    return box;
+  }
+  /** 本部応援のその日（名前・部門・時刻）。押したますの行のすぐ下に出す */
+  function guestDetail(date) {
+    var dp = dateParts(date), w = monWeek(dp.week), l = w ? monGuests(w.days[dp.d]) : [], lab = C.dayLabel(dp.week, dp.d);
+    var box = h('div', { class: 'mdp', id: 'monDetail' });
+    box.appendChild(h('div', { class: 'info' }, h('b', { text: '本部応援　' + lab }), '　' + l.length + '人（その日だけ・名簿に入らない）'));
+    var ul = h('ul', { class: 'mparts' });
+    l.forEach(function (b) { var dd = A.dmap[b.g.d]; ul.appendChild(h('li', null, h('span', { class: 'sw', style: { background: dd ? dd.color : '#94a3b8' } }), b.g.n + '（' + deptName(b.g.d) + '）　' + hm(b.s) + '〜' + hm(b.e))); });
+    box.appendChild(ul);
+    box.appendChild(h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn sm pri', text: lab + 'を週の表で開く →', onclick: function () { openDay(date, null); } }),
+      h('button', { type: 'button', class: 'btn sm', text: '閉じる', onclick: function () { A.monSel = null; drawMonth(); } })));
     return box;
   }
   function drawPersonMonth(wrap, p, ps) {
@@ -1133,11 +1445,11 @@
     C.monthWeeks(A.month).forEach(function (wk) {
       var w = monWeek(wk), tr = h('tr'), wsum = 0;
       for (var d = 0; d < 7; d++) {
-        var date = C.addDays(wk, d), inM = !!inMonth[date], pd = w ? C.personDay(w.days[d], p.id) : null;
+        var date = C.addDays(wk, d), inM = !!inMonth[date], pd = w ? C.personDay(w.days[d], p.id, barDeptOf) : null;
         if (pd) { wsum += pd.work; if (inM) { n++; work += pd.work; } }
         var kids = [h('span', { class: 'dn', text: String(Number(date.slice(8, 10))) })];
         if (pd) {
-          var names = []; pd.parts.forEach(function (g) { var t = taskOf(g.t); if (t && names.indexOf(t.name) < 0) names.push(t.name); });
+          var names = []; pd.parts.forEach(function (g) { var nm = (g.d !== deptOfP(p) && g.t ? deptName(g.d) + '・' : '') + partLook(g).short; if (names.indexOf(nm) < 0) names.push(nm); });
           kids.push(h('span', { class: 'tm', text: hm(pd.s) + '〜' + hm(pd.e) }), segBar(pd, 'mtl sm').el, h('span', { class: 'tk', text: names.join('・') }), h('span', { class: 'hr', text: H(pd.work) + ' 時間' }));
         }
         tr.appendChild(h('td', { class: (inM ? '' : 'out') + (pd ? ' w' : '') + (d >= 5 ? ' we' : '') },
@@ -1200,8 +1512,8 @@
     return s;
   }
   function detailRow(p) {
-    var f = findBar(A.sel), b = f.b, d = f.d, ed = canP(p);
-    var x = A.sum && A.sum.persons[p.id], c = C.contractOf(p, A.ctx.P);
+    var f = findBar(A.sel), b = f.b, d = f.d, ed = canBar(b), bd = barDeptOf(b);
+    var x = A.sum && A.sum.persons[p.id], c = p.guest ? { daySlots: C.workOf(b), weekSlots: 0, days: 1 } : C.contractOf(p, A.ctx.P);
     var work = C.workOf(b), dp = h('div', { class: 'dp', id: 'detail' });
     var ws = A.warn.filter(function (v) { return v.id === b.id; });
     var mine = 0; dayBars(d).forEach(function (o) { if (o.st === b.st) mine += C.workOf(o); });
@@ -1209,18 +1521,18 @@
       x && x.diff[d] !== null ? (x.diff[d] === 0 ? h('span', { class: 'bd ok', text: '契約どおり' }) : badge(x.diff[d], 'd')) : null));
     if (MONTH_ON) dp.firstChild.appendChild(h('button', { type: 'button', class: 'btn sm lk', text: p.name + 'さんの1か月 →', title: 'この人の1か月（月の表）', onclick: function () { openPersonMonth(p.id); } }));
     if (ws.length) dp.appendChild(h('div', { class: 'why', text: '見張り: ' + ws.map(function (v) { return v.msg; }).join('・') }));
-    if (!ed) { if (can('edit')) dp.appendChild(h('div', { class: 'why', text: deptName(deptOfP(p)) + 'の人の帯です（直すのは' + deptName(deptOfP(p)) + 'のチーフか店長）' })); return h('tr', { class: 'detail' }, h('th', { class: 'lc', text: '帯の中身' }), h('td', { colspan: A.segs.length }, dp)); }
+    if (!ed) { if (can('edit')) dp.appendChild(h('div', { class: 'why', text: deptName(bd) + 'の帯です（直すのは' + deptName(bd) + 'のチーフか店長）' })); return h('tr', { class: 'detail' }, h('th', { class: 'lc', text: '帯の中身' }), h('td', { colspan: A.segs.length }, dp)); }
     function after(r, focusId) { if (r) toast(r + '（元のままです）'); renderShift(); var el = A.barEls[focusId || A.sel]; if (el) el.focus({ preventScroll: true }); }
     function mv(ds) { after(putBar(b.id, C.moveBar(b, ds), undefined, '動かす')); }
-    var ps = people().filter(function (q) { return canP(q); });
-    var who = h('select', { 'aria-label': '人を替える', onchange: function () { var nb = C.clone(b); nb.st = this.value; after(putBar(b.id, nb, undefined, '人を替える')); } });
+    var ps = b.g ? [] : people().filter(function (q) { return canP(q) && !q.guest; });
+    var who = b.g ? null : h('select', { 'aria-label': '人を替える', onchange: function () { var nb = C.clone(b); nb.st = this.value; after(putBar(b.id, nb, undefined, '人を替える')); } });
     ps.forEach(function (q) { who.appendChild(h('option', { value: q.id, text: q.name, selected: q.id === b.st })); });
     dp.appendChild(h('div', { class: 'g' }, h('b', { text: '動かす' }),
       h('button', { type: 'button', class: 'btn sm', text: '◀ 15分', onclick: function () { mv(-1); } }),
       h('button', { type: 'button', class: 'btn sm', text: '15分 ▶', onclick: function () { mv(1); } }),
       h('button', { type: 'button', class: 'btn sm', text: '前の日へ', disabled: d === 0, onclick: function () { var r = putBar(b.id, b, d - 1, '日を替える'); if (!r) A.day = d - 1; after(r); } }),
       h('button', { type: 'button', class: 'btn sm', text: '次の日へ', disabled: d === 6, onclick: function () { var r = putBar(b.id, b, d + 1, '日を替える'); if (!r) A.day = d + 1; after(r); } }),
-      '人', who));
+      who ? '人' : '', who));
     dp.appendChild(h('div', { class: 'g' }, h('b', { text: '時間を変える' }),
       '始め', timeSelect(b.s, A.t0, b.e - Math.min(MIN_LEN, b.e - b.s), function (v) { after(putBar(b.id, C.setRange(b, v, b.e, A.ctx.P), undefined, '時間を変える')); }, '始めの時刻'),
       '終わり', timeSelect(b.e, b.s + Math.min(MIN_LEN, b.e - b.s), A.t1, function (v) { after(putBar(b.id, C.setRange(b, b.s, v, A.ctx.P), undefined, '時間を変える')); }, '終わりの時刻'),
@@ -1228,8 +1540,9 @@
     if (b.bl) dp.appendChild(h('div', { class: 'g' }, h('b', { text: '休憩' }),
       h('button', { type: 'button', class: 'btn sm', text: '◀ 早く', onclick: function () { after(putBar(b.id, C.moveBreak(b, -1), undefined, '休憩を動かす')); } }),
       h('button', { type: 'button', class: 'btn sm', text: '遅く ▶', onclick: function () { after(putBar(b.id, C.moveBreak(b, 1), undefined, '休憩を動かす')); } })));
-    var tsel = h('select', { 'aria-label': '塗る作業' }), pd = deptOfP(p);
-    activeTasks().filter(function (t) { return deptOfT(t) === pd || deptOfT(t) === 'reg' || (p.jobs || []).indexOf(t.id) >= 0; }).forEach(function (t) {
+    var tsel = h('select', { 'aria-label': '塗る作業' }), pd = bd;
+    tsel.appendChild(h('option', { value: '', text: '空欄（' + deptName(bd) + 'だけ）' }));   // 持ち場を決めない帯（部門と時間だけ）
+    activeTasks().filter(function (t) { return A.dept ? deptOfT(t) === A.dept : deptOfT(t) === pd || deptOfT(t) === 'reg' || (p.jobs || []).indexOf(t.id) >= 0; }).forEach(function (t) {
       var nos = C.stationsOf(t, A.ctx.store);
       if (nos && nos.length) nos.forEach(function (no) { tsel.appendChild(h('option', { value: t.id + '#' + no, text: C.postLabel(t, no) })); });
       else tsel.appendChild(h('option', { value: t.id, text: t.name, selected: A.brush === t.id }));
@@ -1238,13 +1551,13 @@
     var pa = b.s, pz = Math.min(b.e, b.s + 4);
     dp.appendChild(h('div', { class: 'g' }, h('b', { text: '作業を塗る' }), tsel,
       timeSelect(pa, b.s, b.e - 1, function (v) { pa = v; }, '塗る始め'), '〜', timeSelect(pz, b.s + 1, b.e, function (v) { pz = v; }, '塗る終わり'),
-      h('button', { type: 'button', class: 'btn sm', text: '塗る', onclick: function () { if (pz <= pa) { toast('終わりを始めより後にします'); return; } after(putBar(b.id, (function () { var v = tval(); return C.paint(b, pa, pz, v.t, v.no); })(), undefined, '塗る')); } })));
+      h('button', { type: 'button', class: 'btn sm', text: '塗る', onclick: function () { if (pz <= pa) { toast('終わりを始めより後にします'); return; } after(putBar(b.id, (function () { var v = tval(), nb = C.paint(b, pa, pz, v.t, v.no); if (!v.t && !nb.g) nb.d = bd; return nb; })(), undefined, '塗る')); } })));
     var mks = A.ctx.org.marks.filter(function (m) { return !m.off; });
     if (mks.length) {
       var mg = h('div', { class: 'g' }, h('b', { text: '役目（この帯の間）' }));
       mks.forEach(function (m) {
         var full = (b.marks || []).some(function (x) { return x.k === m.id && x.s <= b.s && x.e >= b.e; }), part = !full && (b.marks || []).some(function (x) { return x.k === m.id; });
-        var can0 = (p.marks || []).indexOf(m.id) >= 0;
+        var can0 = !p.guest && (p.marks || []).indexOf(m.id) >= 0;
         mg.appendChild(h('label', { class: 'ckl', title: can0 ? '' : p.name + 'さんは「' + m.name + '」の役目にまだ入っていません（人と持ち場で付けます）' }, h('input', { type: 'checkbox', checked: full, 'aria-label': m.name, onchange: function () { after(putBar(b.id, C.setMark(b, b.s, b.e, m.id, this.checked), undefined, m.name)); } }), ' ' + m.name + (part ? '（一部）' : '') + (can0 ? '' : '（未）')));
       });
       dp.appendChild(mg);
@@ -1277,7 +1590,7 @@
     if (barE) {
       var f = findBar(barE.getAttribute('data-id')); if (!f) return;
       var p = staffOf(f.b.st), touch = e.pointerType === 'touch', rh = t.closest('.rh'), bk = t.closest('.bk');
-      var kind = !canP(p) ? 'click' : touch ? (rh ? 'resize' : bk ? 'brk' : 'click') : A.brush ? 'paint' : rh ? 'resize' : bk ? 'brk' : 'move';   // 端＝時間を変える・休憩の縞＝休憩だけを動かす（指でも）・ほか＝帯ごと動かす
+      var kind = !canBar(f.b) ? 'click' : touch ? (rh ? 'resize' : bk ? 'brk' : 'click') : A.brush ? 'paint' : rh ? 'resize' : bk ? 'brk' : 'move';   // 端＝時間を変える・休憩の縞＝休憩だけを動かす（指でも）・ほか＝帯ごと動かす
       var r = laneRect(), s0 = slotAt(e.clientX, r);
       D = { kind: kind, id: f.b.id, d: f.d, b0: C.clone(f.b), side: rh ? rh.getAttribute('data-side') : '', x0: e.clientX, y0: e.clientY, el: barE, on: false, off: s0 - f.b.s, from: s0 };
       if (kind !== 'click') e.preventDefault();
@@ -1301,6 +1614,7 @@
       if (d.kind === 'chip') { A.brush = A.brush === d.task ? null : d.task; renderChips(); renderShift(); return; }
       if (d.kind === 'place') { A.place = A.place === d.pid ? null : d.pid; A.placeS = defaultPlaceS(A.place); A.sel = null; renderShift(); focusGhost(); return; }
       if (d.kind === 'paint') { var f0 = findBar(d.id); if (f0) { var a0 = Math.max(f0.b.s, Math.min(d.from, f0.b.e - 1)); commitResult(putBar(d.id, C.paint(f0.b, a0, Math.min(f0.b.e, a0 + 4), A.brush), undefined, '塗る'), t0, '', [f0.b.st]); } return; }
+      var fo = findBar(d.id); if (fo && A.dept && barDeptOf(fo.b) !== A.dept) { goDeptBar(fo.b); return; }
       A.sel = A.sel === d.id ? null : d.id; renderShift(); var el = A.barEls[d.id]; if (el) el.focus({ preventScroll: true }); return;
     }
     if (!lastEv || lastEv.x !== e.clientX || lastEv.y !== e.clientY) { D = d; lastEv = { x: e.clientX, y: e.clientY }; frame(); D = null; }
@@ -1336,7 +1650,8 @@
     if (D.kind === 'move') {
       var hit = hitAt(x, y), b = C.moveBar(D.b0, ds);
       if (b.s < A.t0) b = C.moveBar(b, A.t0 - b.s); if (b.e > A.t1) b = C.moveBar(b, A.t1 - b.e);
-      if (hit.pid && staffOf(hit.pid) && !staffOf(hit.pid).masked) b.st = hit.pid; else if (D.nb) b.st = D.nb.st;
+      var hp = hit.pid ? staffOf(hit.pid) : null;
+      if (hp && !hp.masked && !hp.guest && !D.b0.g && canP(hp)) b.st = hit.pid; else if (D.nb) b.st = D.nb.st;   // 本部応援の帯は行を替えない・置けない人の行へは行かない
       D.nb = b; D.toDay = hit.day !== undefined && hit.day !== D.d ? hit.day : undefined;
       if (D.toDay !== undefined) { var ch = document.querySelector('.day[data-d="' + D.toDay + '"]'); if (ch) ch.classList.add('drop'); }
       var lr = laneOf(b.st);                                   // 測るのは書く前にまとめて（1コマに1回の割り付け）
@@ -1511,11 +1826,11 @@
     var be = e.target.closest && e.target.closest('.bar'); if (!be) return;
     var id = be.getAttribute('data-id'), f = findBar(id); if (!f) return;
     var r = null;
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); A.sel = A.sel === id ? null : id; renderShift(); refocus(id); return; }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (A.dept && barDeptOf(f.b) !== A.dept) { goDeptBar(f.b); return; } A.sel = A.sel === id ? null : id; renderShift(); refocus(id); return; }
     if (!canBar(f.b)) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); r = putBar(id, C.moveBar(f.b, (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 4 : 1)), undefined, '動かす'); }
     else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-      e.preventDefault(); var ps = people().filter(function (q) { return canP(q); }), k = ps.map(function (q) { return q.id; }).indexOf(f.b.st) + (e.key === 'ArrowUp' ? -1 : 1);
+      e.preventDefault(); var ps = people().filter(function (q) { return canP(q) && !q.guest; }), k = ps.map(function (q) { return q.id; }).indexOf(f.b.st) + (e.key === 'ArrowUp' ? -1 : 1);
       if (k < 0 || k >= ps.length) return; var nb = C.clone(f.b); nb.st = ps[k].id; r = putBar(id, nb, undefined, '人を替える');
     }
     else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); var d2 = f.d + (e.key === 'PageUp' ? -1 : 1); if (d2 < 0 || d2 > 6) return; r = putBar(id, f.b, d2, '日を替える'); if (!r) A.day = d2; }
@@ -1646,6 +1961,16 @@
       if (a.length) t.nos = a; else delete t.nos; on();
     }, { cls: 'nos', label: 'レジの台の番号', ph: '1〜' + A.ctx.store.reg, max: 60, disabled: dis });
   }
+  /** ほかにも出る部門（事務所・レジ・ほかの生鮮など。いくつでも）。できる作業で決まる部門は、ここで選ばなくても出られる */
+  function alsoCk(p, dis, on) {
+    var box = h('div', { class: 'cks also' });
+    deptList().forEach(function (d) {
+      if (d.id === deptOfP(p)) return;
+      var byJob = (p.jobs || []).some(function (j) { return A.td[j] === d.id; });
+      box.appendChild(h('label', { title: byJob ? d.name + 'の作業ができる＝出られる' : '' }, d.name, h('input', { type: 'checkbox', checked: byJob || (p.also || []).indexOf(d.id) >= 0, disabled: dis || byJob, 'aria-label': d.name + 'にも出る', onchange: function () { var l = (p.also || []).filter(function (x) { return x !== d.id; }); if (this.checked) l.push(d.id); p.also = l; on(); } })));
+    });
+    return box;
+  }
   function marksCk(p, dis, on) {
     var box = h('div', { class: 'cks' });
     A.ctx.org.marks.forEach(function (m) { if (m.off) return; box.appendChild(h('label', null, m.name, h('input', { type: 'checkbox', checked: (p.marks || []).indexOf(m.id) >= 0, disabled: dis, 'aria-label': m.name + 'ができる', onchange: function () { var l = (p.marks || []).filter(function (x) { return x !== m.id; }); if (this.checked) l.push(m.id); p.marks = l; on(); } }))); });
@@ -1714,12 +2039,14 @@
     rows.concat(ro() ? [] : [{ id: '', task: '', days: [true, true, true, true, true, true, true], s: A.ctx.store.open, e: A.ctx.store.close, n: 1, isNew: true }]).forEach(function (r, i) {
       var tsel = h('select', { 'aria-label': '作業', disabled: ro(), onchange: function () { if (r.isNew) { r.id = 'r' + hex(6); delete r.isNew; r.task = this.value; rows.push(r); save(); redraw(wrap, renderNeed); return; } r.task = this.value; save(); } });
       if (r.isNew) tsel.appendChild(h('option', { value: '', text: '（作業を選んで行を足す）' }));
+      // 部門の合計（持ち場を決めない店・部門）: 「〈部門〉の合計」＝その部門は合計で足りないを出し、提案は空欄の帯
+      deptList().forEach(function (dp) { if (dp.id === 'reg') return; var k = C.BLANK + dp.id; if (k !== r.task && (!myDept(dp.id) || (A.dept && dp.id !== A.dept))) return; tsel.appendChild(h('option', { value: k, text: dp.name + 'の合計（持ち場を決めない）', selected: k === r.task })); });
       ts.forEach(function (t) { if (t.id !== r.task && (!myDept(deptOfT(t)) || (A.dept && deptOfT(t) !== A.dept))) return; tsel.appendChild(h('option', { value: t.id, text: t.name + (regT && t.id === regT.id ? '（自動の分に足す）' : '') + (C.modeOf(t) === 'share' ? '（兼務）' : '') + (t.off ? '（休み）' : ''), selected: t.id === r.task })); });
-      var isReg = !r.isNew && regT && r.task === regT.id, isShare = !r.isNew && C.modeOf(taskOf(r.task)) === 'share';
+      var isReg = !r.isNew && regT && r.task === regT.id, isShare = !r.isNew && C.modeOf(taskOf(r.task)) === 'share', isBlank = r.task.charAt(0) === C.BLANK;
       var cks = h('div', { class: 'cks' });
       C.DAYS.forEach(function (dn, d) { cks.appendChild(h('label', null, dn, h('input', { type: 'checkbox', checked: !!r.days[d], disabled: ro() || r.isNew, 'aria-label': dn + '曜', onchange: function () { r.days[d] = this.checked; save(); } }))); });
       var tm = function (k) { return txt(hm(r[k]), function (v, el) { var x = C.parseHm(v); if (x === null) { el.classList.add('bad'); $('needErr').textContent = '⚠ 時刻は 10:00 の形（15分きざみ）'; return; } el.classList.remove('bad'); r[k] = x; save(); }, { cls: 'tm', label: k === 's' ? '始め' : '終わり', disabled: r.isNew, max: 8 }); };
-      tb.appendChild(h('tr', { 'data-dept': r.isNew ? '' : deptOfT(taskOf(r.task)), class: r.isNew ? 'new' : (isReg ? 'regadd' : null) }, h('td', { class: 'stick' }, tsel, isReg ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: 'レジに足す（見守り・有人レジなど）' })) : isShare ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '兼務: 人は置かず、この時間はレジの余りで受ける' })) : null), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
+      tb.appendChild(h('tr', { 'data-dept': r.isNew ? '' : isBlank ? r.task.slice(1) : deptOfT(taskOf(r.task)), class: r.isNew ? 'new' : (isReg ? 'regadd' : null) }, h('td', { class: 'stick' }, tsel, isReg ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: 'レジに足す（見守り・有人レジなど）' })) : isShare ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '兼務: 人は置かず、この時間はレジの余りで受ける' })) : isBlank ? h('div', { class: 'rn' }, h('span', { class: 'regnote', text: '部門の合計の人数（持ち場は空欄の帯で置く）' })) : null), h('td', null, cks), h('td', null, tm('s')), h('td', null, tm('e')),
         h('td', null, numIn(r.n, function (v, el) { if (!(v >= 0 && v <= 20 && Math.round(v) === v)) { el.classList.add('bad'); $('needErr').textContent = '⚠ 人数は 0〜20'; return; } r.n = v; save(); }, { label: '人数', disabled: r.isNew })),
         h('td', null, r.isNew || ro() ? '' : h('button', { type: 'button', class: 'btn sm warn', text: '行を消す', onclick: function () { rows.splice(i, 1); save(); redraw(wrap, renderNeed); } }))));
     });
@@ -1801,7 +2128,7 @@
       var nm = txt(p.name, function (v) { v = v.trim(); if (!v) return; p.name = v; if (p.isNew) { p.id = 'p' + hex(6); delete p.isNew; staff.push(p); A.staffDraft = null; saveS(); nameNote('', '', staff); redraw(sw2, renderStaff); return; } saveS(); }, { cls: 'nmi', label: '名前', ph: p.isNew ? (draft ? '写した人の名前を打つ' : '新しい人の名前（Excel から貼れる）') : '', disabled: ro() || masked });
       nm.addEventListener('input', function () { nameNote(this.value, p.id, staff); });
       if (p.isNew) nm.addEventListener('paste', function (e) { var tx = (e.clipboardData || window.clipboardData).getData('text'); if (!/[\t\n]/.test(tx.replace(/\s+$/, ''))) return; e.preventDefault(); pasteStaff(tx, staff, cls0, reg, saveS, sw2); });
-      var cells = [h('th', { class: 'stick', scope: 'row' }, nm), h('td', null, cls), h('td', null, numCell('day')), h('td', null, numCell('week')), h('td', null, numCell('days')), h('td', null, wm), h('td', null, deptSel(p, ro() || masked, function () { if (!p.isNew) { saveS(); redraw(sw2, renderStaff); } })), h('td', null, jobs), h('td', null, marksCk(p, dis, saveS))];
+      var cells = [h('th', { class: 'stick', scope: 'row' }, nm), h('td', null, cls), h('td', null, numCell('day')), h('td', null, numCell('week')), h('td', null, numCell('days')), h('td', null, wm), h('td', null, deptSel(p, ro() || masked, function () { if (!p.isNew) { p.also = (p.also || []).filter(function (x) { return x !== deptOfP(p); }); saveS(); redraw(sw2, renderStaff); } })), h('td', null, alsoCk(p, dis, saveS)), h('td', null, jobs), h('td', null, marksCk(p, dis, saveS))];
       var dayEls = [];
       for (var d = 0; d < 7; d++) (function (d) {
         if (masked) { cells.push(h('td', null, '—')); return; }
@@ -1827,7 +2154,7 @@
     staff.map(function (p, i) { return [p, i]; }).sort(function (a, b) { return ((sOrd[deptOfP(a[0])] || 0) - (sOrd[deptOfP(b[0])] || 0)) || a[1] - b[1]; }).forEach(function (x) { if (!A.dept || deptOfP(x[0]) === A.dept) tb2.appendChild(rowOf(x[0])); });
     if (!(masked || ro())) { newTr = rowOf(blankOf()); tb2.appendChild(newTr); }
     lockRows(tb2);
-    sw2.appendChild(h('table', { class: 'mt' }, headRow(['名前', '区分', '1日(h)', '週(h)', '日数', '週の上限', '部門', 'できる作業', '役目'].concat(C.DAYS, [''])), tb2));
+    sw2.appendChild(h('table', { class: 'mt' }, headRow(['名前', '区分', '1日(h)', '週(h)', '日数', '週の上限', '部門', 'ほかにも出る部門', 'できる作業', '役目'].concat(C.DAYS, [''])), tb2));
   }
   /** よく使う時間帯（必要な人数の行と、人の入れる時間から。多い順に5つ・終日は別に出す） */
   function commonRanges(staff) {
@@ -1992,16 +2319,26 @@
     var org = C.clone(A.ctx.org), odis = ro() || !!A.S.depts;
     function saveO() { editMaster('org', org, 'storeErr'); renderDeptSel(); }
     var otb = h('tbody');
+    // 部門の時間（表の幅・提案で帯を置く幅。空ける＝店の営業時間）と休憩の時間（提案の休憩をこの中に）。レジは決めない
+    function spanIn(d, k, lab) {
+      return txt(d[k] === null || d[k] === undefined ? '' : hm(d[k]), function (v, el) { v = v.trim(); var x = v ? C.parseHm(v) : null; if (v && x === null) { el.classList.add('bad'); $('storeErr').textContent = '⚠ 時刻は 7:00 の形（15分きざみ）・空ける＝店の営業時間'; return; } el.classList.remove('bad'); $('storeErr').textContent = ''; d[k] = x; saveO(); }, { cls: 'tm', label: d.name + 'の' + lab, max: 8, disabled: odis, ph: k === 'from' ? hm(A.ctx.store.open) : hm(A.ctx.store.close) });
+    }
+    function brkIn(d, i) {
+      return txt(d.brk ? hm(d.brk[i]) : '', function (v, el) { v = v.trim(); var x = v ? C.parseHm(v) : null; if (v && x === null) { el.classList.add('bad'); $('storeErr').textContent = '⚠ 時刻は 12:00 の形（15分きざみ）'; return; } el.classList.remove('bad'); $('storeErr').textContent = ''; var b = d.brk ? d.brk.slice() : [48, 56]; if (x === null) d.brk = null; else { b[i] = x; d.brk = b[1] - b[0] >= 2 ? b : null; } saveO(); }, { cls: 'tm', label: d.name + 'の休憩の' + (i ? '終わり' : '始め'), max: 8, disabled: odis });
+    }
     org.depts.forEach(function (d) {
+      var isReg = d.id === 'reg';
       otb.appendChild(h('tr', { class: d.off ? 'offrow' : null },
         h('th', { class: 'stick', scope: 'row' }, h('span', { class: 'sw', style: { background: d.color } }), txt(d.name, function (v) { v = v.trim(); if (!v) return; d.name = v; saveO(); }, { cls: 'nmi', label: '部門の名前', max: 12, disabled: odis })),
         h('td', null, h('label', null, h('input', { type: 'checkbox', checked: !d.off, disabled: odis, 'aria-label': d.name + 'を使う', onchange: function () { d.off = !this.checked; saveO(); } }), ' 使う')),
-        h('td', null, h('label', null, h('input', { type: 'checkbox', checked: !!d.lead, disabled: odis, 'aria-label': d.name + 'に責任者が要る', onchange: function () { d.lead = this.checked; saveO(); } }), ' 責任者が要る'))));
+        h('td', null, h('label', null, h('input', { type: 'checkbox', checked: !!d.lead, disabled: odis, 'aria-label': d.name + 'に責任者が要る', onchange: function () { d.lead = this.checked; saveO(); } }), ' 責任者が要る')),
+        h('td', { class: 'nw' }, isReg ? h('span', { class: 'note', text: '営業時間' }) : [spanIn(d, 'from', '始め'), '〜', spanIn(d, 'to', '終わり')]),
+        h('td', { class: 'nw' }, isReg ? h('span', { class: 'note', text: '休憩の決まり' }) : [brkIn(d, 0), '〜', brkIn(d, 1)])));
     });
     var mrow = h('div', { class: 'r' }, h('span', { text: '役目' }));
     org.marks.forEach(function (m) { mrow.appendChild(h('label', null, h('input', { type: 'checkbox', checked: !m.off, disabled: odis, 'aria-label': m.name + 'を使う', onchange: function () { m.off = !this.checked; saveO(); } }), ' ' + m.name)); });
     form.appendChild(h('div', { class: 'card', id: 'card-org' }, h('h3', { text: '部門と役目' }), odis && can('edit') ? h('p', { class: 'note', text: '部門と役目は店長が直します。' }) : null,
-      h('div', { class: 'tw ow' }, h('table', { class: 'mt' }, headRow(['部門', '使う', '責任者']), otb)), mrow));
+      h('div', { class: 'tw ow' }, h('table', { class: 'mt' }, headRow(['部門', '使う', '責任者', '部門の時間', '休憩の時間（提案）']), otb)), mrow));
     form.appendChild(h('div', { class: 'card', id: 'card-store' }, h('h3', { text: '営業時間・台' }),
       h('div', { class: 'r' }, h('span', { text: '営業時間' }), tmIn('open'), '〜', tmIn('close')),
       h('div', { class: 'r' }, h('span', { text: '登録の台' }), numIn(st.reg, function (v) { st.reg = v; saveSt(); }, { label: '登録の台' })),
@@ -2018,11 +2355,11 @@
       })(),
       pr.brk.map(function (b, i) { return h('div', { class: 'r' }, h('span', { text: '休憩の決まり ' + (i + 1) }), '拘束が', numIn(b.over, function (v) { b.over = v; saveP(); }, { label: '拘束の時間' }), '時間を超えたら', numIn(b.min, function (v) { b.min = v; saveP(); }, { label: '休憩の分' }), '分'); })));
     form.appendChild(h('div', { class: 'card', id: 'card-contract' }, h('h3', { text: '区分ごとの契約の既定' }), h('p', { class: 'note', text: '人ごとに空けた所は、ここを使う。置くときと提案は、この長さで置く。' }),
-      C.CLS.map(function (c) { var x = pr.contract[c]; return h('div', { class: 'r' }, h('span', { text: c }), '1日', numIn(x.day, function (v) { x.day = v; saveP(); }, { label: c + ' 1日（時間）' }), '時間・週', numIn(x.week, function (v) { x.week = v; saveP(); }, { label: c + ' 週（時間）' }), '時間・', numIn(x.days, function (v) { x.days = v; saveP(); }, { label: c + ' 日数' }), '日'); })));
+      C.CLS.map(function (c) { var x = pr.contract[c] || (pr.contract[c] = C.clone(C.clsVal(pr.contract, c) || { day: 8, week: 40, days: 5 })); return h('div', { class: 'r' }, h('span', { text: c }), '1日', numIn(x.day, function (v) { x.day = v; saveP(); }, { label: c + ' 1日（時間）' }), '時間・週', numIn(x.week, function (v) { x.week = v; saveP(); }, { label: c + ' 週（時間）' }), '時間・', numIn(x.days, function (v) { x.days = v; saveP(); }, { label: c + ' 日数' }), '日'); })));
     if (can('money')) {
-      var wg = master('wages').data ? C.clone(master('wages').data) : { '社員': 0, 'パート': 0, 'アルバイト': 0 };
+      var wg = master('wages').data ? C.clone(master('wages').data) : { '社員': 0, '嘱託': 0, 'パート': 0, 'アルバイト': 0 };
       form.appendChild(h('div', { class: 'card', id: 'card-wages' }, h('h3', { text: '時給（区分の平均）' }), h('p', { class: 'note', text: can('wages') ? '人件費の目安に使う。レジチーフには見せない。' : '見るだけ（直すのは店長と管理者）。' }),
-        C.CLS.map(function (c) { return h('div', { class: 'r' }, h('span', { text: c }), numIn(wg[c], function (v) { wg[c] = v; editMaster('wages', wg, 'storeErr'); }, { label: c + 'の時給', disabled: !can('wages') }), '円'); })));
+        C.CLS.map(function (c) { return h('div', { class: 'r' }, h('span', { text: c }), numIn(wg[c], function (v) { wg[c] = v; editMaster('wages', wg, 'storeErr'); }, { label: c + 'の時給', disabled: !can('wages'), ph: c === '嘱託' ? '社員と同じ' : '' }), '円'); })));
     }
     box.appendChild(form);
   }
@@ -2087,7 +2424,7 @@
   qEl.addEventListener('blur', function () { setTimeout(closeRes, 150); });
 
   // ================================================================ 利用ガイド（本文は窓口から・決まったタグと属性だけ残す・見たい所へ飛ぶ）
-  var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'shift-copy': ['shift', 'copyBtn'], 'post': ['post', 'postWrap'], 'org': ['store', 'card-org'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'] };
+  var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'shift-copy': ['shift', 'copyBtn'], 'post': ['post', 'postWrap'], 'org': ['store', 'card-org'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'], 'month': ['month', 'monWrap'] };
   var ALLOW = { SECTION: ['id', 'data-role'], H3: ['id'], H4: [], P: ['class'], UL: [], OL: [], LI: [], B: [], STRONG: [], EM: [], SPAN: ['class'], DIV: ['class'], FIGURE: ['class'], FIGCAPTION: [], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], KBD: [], SMALL: [], BR: [], BUTTON: ['type', 'class', 'data-go'], IMG: ['src', 'alt', 'width', 'height'] };
   // 属性ごとの決まり（無い属性は英数字と - _ 空白の 60 字まで）。画像は公開の写しの guide/ の webp だけ（外のアドレス・data: は出さない）
   var ATTR_OK = { 'data-go': function (v) { return Object.prototype.hasOwnProperty.call(GOES, v); }, type: function (v) { return v === 'button'; }, src: function (v) { return /^guide\/[a-z0-9_-]{1,40}\.webp$/.test(v); }, alt: function (v) { return v.length <= 120 && !/[\u0000-\u001f<>]/.test(v); }, width: function (v) { return /^\d{1,4}$/.test(v); }, height: function (v) { return /^\d{1,4}$/.test(v); } };

@@ -495,7 +495,7 @@ nav.side.nolist h2{display:none;}
 /* 2 月の表（人×日の出勤・1人の月）0.2.1 */
 table.mtab{table-layout:auto;min-width:0;}
 table.mtab th.stick{min-width:7em;max-width:10em;}
-table.mtab .pn1{border:0;background:none;padding:2px;font:inherit;font-weight:700;color:#0b3d75;cursor:pointer;text-decoration:underline;text-underline-offset:3px;max-width:9.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;text-align:left;}
+table.mtab .pn1{border:0;background:none;padding:2px;min-height:24px;font:inherit;font-weight:700;color:#0b3d75;cursor:pointer;text-decoration:underline;text-underline-offset:3px;max-width:9.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;text-align:left;}
 table.mtab thead th.dd{padding:0;text-align:center;}
 table.mtab .dh{border:0;background:none;cursor:pointer;display:flex;flex-direction:column;align-items:center;width:100%;padding:2px 1px;font:inherit;color:inherit;line-height:1.15;}
 table.mtab .dh:hover{background:#dbeafe;}
@@ -546,3 +546,77 @@ table.mcal td.wk b{display:block;font-size:14px;margin-bottom:2px;}
   table.mcal{min-width:0;} table.mcal .cd{min-height:60px;padding:2px 3px;} table.mcal .tk,table.mcal .hr{display:none;} table.mcal .tm{font-size:12px;}
   table.mcal td.wk{padding:4px;} .mph .row{margin-left:0;}
 }
+
+/* ---------- 0.2.2 部門ごとのシフト（上は2段・人の帯の場所を広く・ほかの部門の帯・本部応援・遅番） ---------- */
+#band{padding:6px 10px;margin-bottom:6px;}
+#band .brow + .brow{margin-top:4px;}
+#band .fld select{font-size:14px;padding:4px 6px;}
+#band #store{max-width:230px;}
+#band .day{padding:2px 7px;min-width:62px;}
+#band .day .dl{font-size:13px;}
+#band .day .ds,#band .day .lt{font-size:11px;}
+.day .lt{display:block;color:var(--muted);white-space:nowrap;}
+.day .lt.bad{color:var(--short);font-weight:700;}
+.day[aria-selected="true"] .lt{color:#e2e8f0;}
+.day[aria-selected="true"] .lt.bad{color:#fecaca;}
+#band .seg button{padding:4px 9px;}
+#band .seg button[hidden]{display:none;}
+#band .acts{gap:5px;}
+#band .acts .btn{padding:5px 10px;}
+#band .totals{margin:0;flex:1 1 380px;min-width:0;display:block;font-size:13px;}
+.totals .trow{display:block;line-height:22px;}
+.totals .trow > span{white-space:nowrap;}
+.totals .trow.more{color:var(--muted);font-size:12.5px;}
+.totals .tsep{display:inline-block;width:1px;height:12px;background:var(--line);margin:0 9px;}
+.totals .tmore{margin-left:10px;font-size:12.5px;}
+.totals .talert{display:inline;white-space:normal !important;margin-left:8px;}
+.totals .talert .achip{margin:1px 4px 1px 0;}
+.achip{border:1px solid #fca5a5;background:var(--shortBg);color:var(--short);font-weight:700;font-size:12.5px;border-radius:7px;padding:1px 8px;cursor:pointer;line-height:18px;}
+.achip:hover{background:#fecaca;}
+.lgpop{position:absolute;right:0;top:calc(100% + 4px);z-index:60;width:min(560px,80vw);background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.18);padding:6px 10px;}
+.lgpop[hidden]{display:none;}
+.lgpop .legend{margin:0;}
+.legend i.lg-oth{background:#94a3b8;opacity:.45;border:1px dashed #475569;}
+.legend i.lg-cz{background:rgba(100,116,139,.18);border:1px solid var(--border);}
+.legend .lg-tk{display:inline-block;width:14px;height:12px;vertical-align:-1px;background:#fff;box-shadow:inset 0 -3px 0 #c2410c;border:1px solid var(--border);}
+/* 人の欄は2行（入れる時間と契約は、名前を押さえると出る） */
+table.grid tbody th.lc{padding:3px 8px 3px 6px;}
+.pn .grip{padding:1px 6px;}
+.pt{margin-top:1px;}
+/* 持ち場ごとをたたむ（部門の合計の1行）・足りない持ち場がある時間の印 */
+.ndl .fold{flex:none;border:1px solid var(--line);background:#fff;border-radius:6px;padding:0 6px;font-size:11.5px;line-height:18px;cursor:pointer;color:#334155;}
+.ndl .fold:hover{background:var(--bg2);}
+.strip span.tk{box-shadow:inset 0 -3px 0 #c2410c;cursor:pointer;}
+.strip span.flash{animation:cflash 1.6s ease-in-out 3;}
+@keyframes cflash{0%,100%{box-shadow:none;}50%{box-shadow:inset 0 0 0 2px #f59e0b;background:#fef3c7;}}
+/* ほかの部門の帯（薄い・部門の名前が先・押すとその部門の表へ）＝入れない時間の斜線や、部門の時間の外の灰色とは別の形 */
+.bar.oth{background:#fff;border:2px dashed #475569;box-shadow:none;cursor:pointer;z-index:0;}
+.bar.oth .sg{opacity:.35;}
+.bar.oth .lb{color:#0f172a;text-shadow:0 0 3px #fff,0 0 2px #fff;}
+.bar.oth:hover .sg,.bar.oth:focus-visible .sg{opacity:.6;}
+.bar .sg.blank{background-image:linear-gradient(rgba(255,255,255,.12),rgba(255,255,255,.12));}
+/* ほかの部門から入る人・本部応援の行 */
+table.grid tbody tr.xrow th.lc .cl{color:#475569;}
+table.grid tbody tr.guest th.lc{background:#f8fafc;}
+table.grid tbody tr.guest th.lc .cl{color:#0b3d75;font-weight:700;}
+table.grid tbody tr.gaddrow th.lc{border-bottom:1px solid var(--border);}
+table.grid tbody td.lane.gadd{height:auto;padding:5px 8px;background-image:none;}
+.gform{position:sticky;left:var(--lcW);display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13.5px;}
+.gform input{padding:3px 6px;border:1px solid var(--line);border-radius:6px;width:12em;}
+.gform select{padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:#fff;}
+.gsug{display:inline-flex;gap:6px;flex-wrap:wrap;}
+td.lane.gadd > .btn{position:sticky;left:calc(var(--lcW) + 8px);}
+/* 0.2.3 月の表: ほかの部門に入る日（薄い字・点線）・本部応援と遅番の行 */
+table.mtab td.oth .mc{background:#fff;box-shadow:inset 0 0 0 1px #94a3b8;}
+table.mtab td.oth .mc i{font-size:11.5px;color:#64748b;}
+table.mtab th.stick .pdn{display:block;font-size:11.5px;color:var(--muted);font-weight:400;}
+table.mtab tr.sumr th{background:var(--bg2);font-weight:700;}
+table.mtab tr.sumr td{background:#fafafa;}
+table.mtab tr.grow td.w .mc{background:#ede9fe;}
+table.mtab tr.grow td.w .mc b{color:#4c1d95;}
+table.mtab td.lt{font-size:11.5px;padding:2px 1px;max-width:4.2em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+table.mtab td.lt.bad{background:var(--shortBg);color:var(--short);font-weight:700;}
+.mparts li.oth{color:#64748b;}
+/* 横に送っても、区切りの字と、すぐ下の1日（時刻・持ち場）は見える幅に残す */
+table.mtab tr.pg th .pgl{position:sticky;left:12px;}
+table.mtab tr.mdet .mdp{position:sticky;left:10px;box-sizing:border-box;max-width:calc(var(--wrapW, 100%) - 22px);}
