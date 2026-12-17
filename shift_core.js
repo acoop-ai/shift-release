@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.2.4';
+  var VERSION = 'shift-core-0.2.5';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -265,11 +265,14 @@
       }
       info.push(row);
     }
+    var tdN = taskDept(ctx.tasks);
     (ctx.rules || []).forEach(function (r) {
       if (!ruleOn(r, d) || !has(by, r.task)) return;
+      if (patOn(ctx, r.task.charAt(0) === BLANK ? r.task.slice(1) : tdN[r.task])) return;   // 型の部門は型から（必要な人数の表の行は数えない）
       var into = has(want, r.task) ? want[r.task] : by[r.task];
       for (var t = Math.max(r.s, t0); t < Math.min(r.e, t0 + n); t++) into[t - t0] += r.n;
     });
+    ((ctx.org && ctx.org.depts) || []).forEach(function (dp) { if (dp.off) return; var pa = patNeed(ctx, dp.id, d); if (pa) by[BLANK + dp.id] = pa; });
     return { t0: t0, n: n, by: by, want: want, info: info, pos: hasPos };
   }
   /**
@@ -298,6 +301,95 @@
     return out;
   }
   function needWeek(ctx) { var w = []; for (var d = 0; d < 7; d++) w.push(needDay(ctx, d)); return w; }
+
+  // ================================================================ 仕事の型（生鮮・日配・グロの提案・0.2.5）
+  // PO 2026-12-17: 生鮮は客の波でなく、開店に間に合うよう午前に作業を集中する。契約の時間に来たら、どの持ち場も同時に始まる（時間でずらさない）。
+  //   型＝部門ごとに「開店前〜11時・11〜15時・15時〜」に作る割合（%）。米飯のように部門の中で形が違う物は2つまで（w＝1日の人時のうちの割合）。
+  //   必要な人数＝1日の人時（月の表から置いた帯の人時 → 無ければ部門の人の契約の週 ÷ 7 × 曜日の客の差）× 割合 ÷ その時間の長さ。
+  //   閉店の 2 時間前からは作らない。close: 'one'＝部門の1人が閉店まで（見切り・片付け・清掃・発注）・'none'＝夕方で全員終わる。
+  //   aft（午後の作り足し）: 'cont'＝早番が続けて作る（提案は全員を契約の始まりに置く）・'late'＝遅番が来て作る（入れる時間の終わりに合わせても置く）
+  var PAT_EDGE = [44, 60], PAT_STOP = 8, PAT_BANDS = ['開店前〜11時', '11〜15時', '15時〜'], PAT_ANY = [60, 25, 15];
+  var DEFAULT_PAT = {
+    nousan: [['', [70, 20, 10], 100]],
+    chikusan: [['', [65, 10, 25], 100]],
+    suisan: [['', [45, 20, 35], 100]],
+    sozai: [['米飯', [80, 20, 0], 40], ['おかず', [50, 25, 25], 60]],
+    nikka: [['品出し', [80, 10, 10], 100]],
+    gro: [['品出し', [80, 10, 10], 100]]
+  };
+  /** 部門のたたき台（無い部門＝型を使わない・使うにしたときの形は PAT_ANY） */
+  function defaultPat(id) {
+    var d = DEFAULT_PAT[id];
+    return { id: id, dept: id, on: !!d, parts: (d || [['', PAT_ANY, 100]]).map(function (x) { return { n: x[0], p: x[1].slice(), w: x[2] }; }), aft: 'cont', close: 'one' };
+  }
+  /** 店の型（部門 → 型）。行の無い部門はたたき台（own: false）。レジの部門は型を使わない（客の波） */
+  function patOf(rows, org) {
+    var out = {}, byId = {};
+    (rows || []).forEach(function (r) { if (r && r.dept) byId[r.dept] = r; });
+    ((org && org.depts) || []).forEach(function (d) {
+      if (d.id === 'reg') return;
+      var x = has(byId, d.id) ? clone(byId[d.id]) : defaultPat(d.id);
+      x.own = has(byId, d.id);
+      out[d.id] = x;
+    });
+    return out;
+  }
+  function patOn(ctx, k) { return !!(k && ctx.pat && has(ctx.pat, k) && ctx.pat[k].on); }
+  /** 部門の型を1つにまとめた割合（3つの時間・%） */
+  function patShares(pt) { var s = [0, 0, 0]; (pt.parts || []).forEach(function (x) { for (var j = 0; j < 3; j++) s[j] += x.p[j] * x.w / 100; }); return s; }
+  /** 曜日の客の差（その曜日の客 ÷ 7 曜日の平均）。客の数が無ければ 1 */
+  function dayIdx(ctx, d) {
+    var pos = ctx.pos; if (!pos || !Array.isArray(pos.cust) || pos.cust.length !== 7) return 1;
+    var t = pos.cust.map(function (r) { return (r || []).reduce(function (a, v) { return a + (v || 0); }, 0); }), m = t.reduce(function (a, v) { return a + v; }, 0) / 7;
+    return m > 0 ? t[d] / m : 1;
+  }
+  /** 月の表から置いた帯の人時（{ 部門: [7] }・15 分の数）。手で持ち場を塗っても月の表の帯として数える */
+  function patBase(days, ctx) {
+    var out = {}, td = taskDept(ctx.tasks), sm = staffMap(ctx.staff);
+    (days || []).forEach(function (bars, d) {
+      (bars || []).forEach(function (b) {
+        if (!b || typeof b.id !== 'string' || b.id.slice(0, 2) !== 'mp' || b.g) return;
+        var k = barDept(b, sm[b.st], td); if (!k) return;
+        (out[k] || (out[k] = [0, 0, 0, 0, 0, 0, 0]))[d] += workOf(b);
+      });
+    });
+    return out;
+  }
+  /** 部門 k の d 曜日の人時（15 分の数）: 月の表の帯（ctx.base）→ 部門の人の契約の週 ÷ 7 × 曜日の客の差。× ctx.dayF（売上の見込みの増減・無ければ 1） */
+  function patHours(ctx, k, d) {
+    var b = ctx.base && ctx.base[k] ? ctx.base[k][d] : 0, q = 0;
+    if (b > 0) q = b;
+    else { (ctx.staff || []).forEach(function (p) { if (!p.off && (p.dept || 'reg') === k) q += contractOf(p, ctx.P).weekSlots; }); q = q / 7 * dayIdx(ctx, d); }
+    var f = ctx.dayF && typeof ctx.dayF[d] === 'number' && isFinite(ctx.dayF[d]) && ctx.dayF[d] > 0 ? ctx.dayF[d] : 1;
+    return q * f;
+  }
+  /** 型の時間の区切り（15 分の数）: [始め, 11時, 15時, 作るのをやめる, 部門の終わり]。部門の時間の外は詰める */
+  function patEdges(ctx, k) {
+    var sp = deptSpan(deptMap(ctx.org)[k], ctx.store), ds = sp[0], de = sp[1], stop = Math.min(de, Math.max(ds + 4, de - PAT_STOP));
+    function cut(x) { return Math.max(ds, Math.min(stop, x)); }
+    return [ds, cut(PAT_EDGE[0]), cut(PAT_EDGE[1]), stop, de];
+  }
+  /** 型の部門の1日の必要な人数（dayRange の幅の配列）。型を使わない部門は null */
+  function patNeed(ctx, k, d) {
+    if (!patOn(ctx, k)) return null;
+    var R = dayRange(ctx), a = [], i, j, t;
+    for (i = 0; i < R.n; i++) a.push(0);
+    var q = patHours(ctx, k, d); if (!(q > 0)) return a;
+    var pt = ctx.pat[k], ed = patEdges(ctx, k), sh = patShares(pt), len = [ed[1] - ed[0], ed[2] - ed[1], ed[3] - ed[2]];
+    // 時間の無い帯（部門が 11 時から・閉店が早い など）の割合は、となりの帯へ（あと → 前の順）
+    for (j = 0; j < 3; j++) {
+      if (len[j] > 0 || !(sh[j] > 0)) continue;
+      var to = -1; [j + 1, j - 1, j + 2, j - 2].some(function (x) { if (x >= 0 && x < 3 && len[x] > 0) { to = x; return true; } return false; });
+      if (to >= 0) { sh[to] += sh[j]; sh[j] = 0; }
+    }
+    for (j = 0; j < 3; j++) {
+      if (len[j] <= 0 || !(sh[j] > 0)) continue;
+      var v = Math.max(1, Math.round(q * sh[j] / 100 / len[j]));
+      for (t = ed[j]; t < ed[j + 1]; t++) if (t >= R.t0 && t < R.t0 + R.n) a[t - R.t0] = v;
+    }
+    if (pt.close === 'one') for (t = ed[3]; t < ed[4]; t++) if (t >= R.t0 && t < R.t0 + R.n) a[t - R.t0] = Math.max(1, a[t - R.t0]);
+    return a;
+  }
 
   // ================================================================ 帯
   /** 拘束 L（15分の数）に要る休憩（15分の数）。6時間を超えたら45分・8時間を超えたら60分（P.brk） */
@@ -630,6 +722,12 @@
       return len;
     }
     function options(p) { var k = 0; for (var d = 0; d < 7; d++) { var w = windows(p, d); if (w && lenFor(p, w)) k++; } return k; }
+    function patPost(p, k, bars) {
+      var cnt = {}, pickT = '', bn = Infinity;
+      (bars || []).forEach(function (b) { var g = b.segs && b.segs[0] ? b.segs[0].t : ''; if (g) cnt[g] = (cnt[g] || 0) + 1; });
+      tasks.forEach(function (t) { if ((t.dept || 'reg') !== k || t.kind === 'reg' || (p.jobs || []).indexOf(t.id) < 0) return; var c = cnt[t.id] || 0; if (c < bn) { bn = c; pickT = t.id; } });
+      return pickT;
+    }
     for (var guard = 0; guard < 400; guard++) {
       // いちばん余裕の少ない人（入れる日の数 − 残りの日数）
       var pick = null, slack = Infinity;
@@ -644,26 +742,38 @@
       for (var dd = 0; dd < 7; dd++) {
         var win0 = windows(pick, dd); if (!win0) continue;
         // 置く物: できる持ち場と、部門の合計で必要を決めている部門（持ち場は空欄の帯）。幅はその持ち場の部門の時間
-        var cands = (pick.jobs || []).filter(function (tid) { return tids.indexOf(tid) >= 0 && (!dOnly || tdP[tid] === dOnly); });
+        // 型の部門（生鮮・日配・グロ）は持ち場ごとに置かず、部門の合計（'@' + 部門）で置く（持ち場は帯の始めから終わりまで1つ）
+        var cands = (pick.jobs || []).filter(function (tid) { return tids.indexOf(tid) >= 0 && (!dOnly || tdP[tid] === dOnly) && !patOn(ctx, tdP[tid]); });
         deptsOf(pick, tdP).forEach(function (k) { if (blank[dd][BLANK + k] && (!dOnly || k === dOnly)) cands.push(BLANK + k); });
         cands.forEach(function (tid) {
-          var sp = deptSpan(dmP[tid.charAt(0) === BLANK ? tid.slice(1) : tdP[tid]], st), win = [Math.max(win0[0], sp[0]), Math.min(win0[1], sp[1])];
+          var dk0 = tid.charAt(0) === BLANK ? tid.slice(1) : tdP[tid], pk = patOn(ctx, dk0) ? ctx.pat[dk0] : null;
+          var sp = deptSpan(dmP[dk0], st), win = [Math.max(win0[0], sp[0]), Math.min(win0[1], sp[1])];
           if (win[1] - win[0] < 1) return;
           var len = lenFor(pick, win); if (!len) return;
           var nd = need[dd][tid], cv = cov[dd][tid];
           var pos = [0], neg = [0];
           for (var i = 0; i < n; i++) { var x = (nd[i] || 0) - (cv[i] || 0); pos.push(pos[i] + Math.max(0, x)); neg.push(neg[i] + Math.min(0, x) - ((nd[i] || 0) === 0 ? 0.25 : 0)); }
-          for (var s = win[0]; s + len <= win[1]; s++) {
+          var starts = [];
+          if (pk) {
+            // 契約の時間（入れる時間の始まり）に来て、全部の持ち場が同時に始まる。入れる時間の終わりに合わせて置くのは、
+            // 遅番が来て作る型か、閉店前の1人（閉店の 30 分前まで入れる人・その日まだいないとき）だけ
+            starts.push(win[0]);
+            var late = win[1] - len, lastI = sp[1] - 1 - t0;
+            var closeOpen = pk.close === 'one' && win[1] >= sp[1] - 2 && lastI >= 0 && lastI < n && !(cv[lastI] > 0);
+            if (late > win[0] && (pk.aft === 'late' || closeOpen)) starts.push(late);
+          } else for (var s0 = win[0]; s0 + len <= win[1]; s0++) starts.push(s0);
+          starts.forEach(function (s) {
             var a = s - t0, z = s + len - t0;
             var score = 10 * (pos[z] - pos[a]) + (neg[z] - neg[a]);
             if (!best || score > best.score + 1e-9) best = { score: score, d: dd, s: s, len: len, t: tid };
-          }
+          });
         });
       }
       if (!best) { left[pick.id].days = 0; continue; }
       var isB = best.t.charAt(0) === BLANK, bdk = isB ? best.t.slice(1) : tdP[best.t];
-      var bar = { id: idOf ? idOf(best.d, seq) : 'p' + best.d + '_' + seq, st: pick.id, s: best.s, e: best.s + best.len, b: -1, bl: 0, segs: [{ s: best.s, e: best.s + best.len, t: isB ? '' : best.t }], fix: false };
-      if (isB) bar.d = bdk;   // 持ち場は空欄（出勤の時間だけ）・部門だけを持つ
+      var post = isB && patOn(ctx, bdk) ? patPost(pick, bdk, days[best.d]) : '';   // 型の部門: その人のできる持ち場のうち、その日まだ人の少ない物を1つ（始めから終わりまで）
+      var bar = { id: idOf ? idOf(best.d, seq) : 'p' + best.d + '_' + seq, st: pick.id, s: best.s, e: best.s + best.len, b: -1, bl: 0, segs: [{ s: best.s, e: best.s + best.len, t: isB ? post : best.t }], fix: false };
+      if (isB && !post) bar.d = bdk;   // 持ち場は空欄（出勤の時間だけ）・部門だけを持つ
       seq++;
       var bl = brkSlots(best.len, P);
       if (bl) {   // 休憩は帯のまん中あたりの、抜けても困らない所（足りなさがいちばん小さい所）
@@ -678,7 +788,7 @@
         bar.b = bb; bar.bl = bl;
       }
       days[best.d].push(bar);
-      for (var tt = bar.s; tt < bar.e; tt++) if (onAt(bar, tt) && tt >= t0 && tt < t1) { if (!isB) cov[best.d][best.t][tt - t0]++; if (bdk && cov[best.d][BLANK + bdk]) cov[best.d][BLANK + bdk][tt - t0]++; }
+      for (var tt = bar.s; tt < bar.e; tt++) if (onAt(bar, tt) && tt >= t0 && tt < t1) { if (!isB) cov[best.d][best.t][tt - t0]++; else if (post && cov[best.d][post]) cov[best.d][post][tt - t0]++; if (bdk && cov[best.d][BLANK + bdk]) cov[best.d][BLANK + bdk][tt - t0]++; }
       used[pick.id][best.d] = true;
       left[pick.id].days--; left[pick.id].work -= workOf(bar);
     }
@@ -1075,6 +1185,31 @@
       }
       return { ok: true, data: p };
     }
+    if (kind === 'pat') {
+      // 仕事の型（部門ごとの行・行の無い部門はたたき台）。id＝部門の番号（部門のチーフは自分の部門の行だけ直せる）
+      if (!Array.isArray(data) || data.length > 30) return bad('仕事の型の行は 30 まで');
+      var outP = [], pd = {};
+      for (i = 0; i < data.length; i++) {
+        x = data[i];
+        if (!x || typeof x !== 'object' || typeof x.dept !== 'string' || !ID_RE.test(x.dept) || x.dept === 'reg' || has(pd, x.dept) || (ref.depts && ref.depts.indexOf(x.dept) < 0)) return bad('仕事の型の部門が違います');
+        pd[x.dept] = true;
+        if (!Array.isArray(x.parts) || x.parts.length < 1 || x.parts.length > 2) return bad('型は部門に 1〜2 つ');
+        var parts = [], wsum = 0;
+        for (var pj = 0; pj < x.parts.length; pj++) {
+          y = x.parts[pj];
+          if (!y || typeof y !== 'object' || !Array.isArray(y.p) || y.p.length !== 3) return bad('型の形が違います');
+          var pn = cleanText(y.n, 8); if (pn === null) return bad('型の名前は 8 字まで');
+          if (!y.p.every(function (v) { return isInt(v) && v >= 0 && v <= 100; }) || y.p[0] + y.p[1] + y.p[2] !== 100) return bad('3 つの時間の割合は合わせて 100%');
+          if (!isInt(y.w) || y.w < 1 || y.w > 100) return bad('人時のうちの割合は 1〜100%');
+          wsum += y.w; parts.push({ n: pn, p: y.p.slice(), w: y.w });
+        }
+        if (wsum !== 100) return bad('人時のうちの割合は合わせて 100%');
+        if (x.aft !== 'cont' && x.aft !== 'late') return bad('午後の作り足しの形が違います');
+        if (x.close !== 'one' && x.close !== 'none') return bad('閉店前の形が違います');
+        outP.push({ id: x.dept, dept: x.dept, on: !!x.on, parts: parts, aft: x.aft, close: x.close });
+      }
+      return { ok: true, data: outP };
+    }
     if (kind === 'wages') {
       if (!data || typeof data !== 'object' || Array.isArray(data)) return bad('時給の形が違います');
       var w = {};
@@ -1244,7 +1379,7 @@
     hm: hm, parseHm: parseHm, parseRange: parseRange, fmt: fmt, hours: hours, signedH: signedH, has: has, clone: clone,
     normParams: normParams, contractOf: contractOf,
     erlangB: erlangB, erlangC: erlangC, lanes: lanes, svcSec: svcSec,
-    taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek, modeOf: modeOf, regTarget: regTarget, shareOk: shareOk,
+    taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek, PAT_BANDS: PAT_BANDS, DEFAULT_PAT: DEFAULT_PAT, defaultPat: defaultPat, patOf: patOf, patOn: patOn, patShares: patShares, patBase: patBase, patHours: patHours, patEdges: patEdges, patNeed: patNeed, dayIdx: dayIdx, modeOf: modeOf, regTarget: regTarget, shareOk: shareOk,
     brkSlots: brkSlots, lenForWork: lenForWork, workOf: workOf, onAt: onAt, taskAt: taskAt, fixBreak: fixBreak, segsFrom: segsFrom,
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
