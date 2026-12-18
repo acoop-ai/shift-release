@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.2.6'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.3.0'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -243,7 +243,10 @@
     if (!m.org) m.org = { data: C.normOrg(null), ver: 0 };   // 前の版の窓口（部門なし）＝既定の部門
     if (!m.pat) m.pat = { data: [], ver: 0 };   // 前の版の窓口（仕事の型なし）＝たたき台
     var org = C.normOrg(m.org.data);
-    A.ctx = { store: { code: A.code, open: st.open, close: st.close, reg: st.reg, fsUnits: st.fsUnits }, org: org, tasks: C.upgradeTasks(m.tasks.data), staff: C.upgradeStaff(m.staff.data), rules: m.rules.data, pos: A.S.pos ? A.S.pos.data : null, P: C.normParams(m.params.data) };
+    // 会計の時間の式: 店の決まりに無ければ、週の束の店ごとの式（0.3.0）
+    var pp = m.params.data, pb = A.S.pos ? A.S.pos.data : null;
+    if (pb && pb.svc && !(pp && pp.svc)) pp = Object.assign({}, pp || {}, { svc: pb.svc });
+    A.ctx = { store: { code: A.code, open: st.open, close: st.close, reg: st.reg, fsUnits: st.fsUnits }, org: org, tasks: C.upgradeTasks(m.tasks.data), staff: C.upgradeStaff(m.staff.data), rules: m.rules.data, pos: pb, P: C.normParams(pp) };
     A.dmap = C.deptMap(org); A.td = C.taskDept(A.ctx.tasks);
     A.pmap = {}; A.ctx.staff.forEach(function (p) { A.pmap[p.id] = p; });
     // シフトは部門ごとに作る（PO 12/17）: 入口は1つの部門。前に開いた部門 → チーフは自分の部門 → 並びの最初の部門。全部の部門（合計）は選んだ人だけ
@@ -257,8 +260,51 @@
     if (ds.length < 2) A.dept = first;   // 部門が1つの店は、その部門
     renderDeptSel();
     A.ctx.pat = C.patOf(m.pat.data, org); A.ctx.base = A.base || null; A.ctx.st0 = A.st0 || null;
-    needAll();
+    syncNeed(true);
     A.t0 = Math.max(0, st.open - 4); A.t1 = Math.min(96, st.close + 4);
+  }
+  /**
+   * いまの週の客の数と必要な人数（0.3.0）: 週の束の予測があれば、その週の日ごとの見込み（昨年の同じ時期 × 直近の伸び・催事の日）。
+   * 週・店・催事の日が替わったときだけ数え直す（描くたびには数えない）
+   */
+  function syncNeed(force) {
+    var ev = (A.S.masters.events && A.S.masters.events.data) || {};
+    var key = A.code + '|' + A.week + '|' + (A.evRev || 0);
+    if (!force && key === A.needKey) return;   // 月の表の人時が替わったときは syncBase が A.needKey を消す
+    A.needKey = key;
+    A.wp = C.weekPos(A.S.pos ? A.S.pos.data : null, A.S.fc || null, C.isWeek(A.week) ? A.week : nextMonday(), ev);
+    A.ctx.pos = A.wp.pos;
+    // 型の部門（生鮮・日配・グロ）: 1日の人時に、予測で替えた日の増減を掛ける（曜日の差は 8 週の平均から）
+    A.ctx.pos0 = A.S.pos ? A.S.pos.data : null; A.ctx.dayF = C.weekDayF(A.ctx.pos0, A.wp);
+    needAll();
+  }
+  /** 催事の日を替える（店長・本部・見本の店）: 押したらすぐ数え直して描き、裏で保存（1つずつ・同じ送りは1回）。失敗したら元に戻す */
+  function toggleEvent(day) {
+    if (!A.S.canEv || !day || !day.can) return;
+    var m = A.S.masters.events || (A.S.masters.events = { data: {}, ver: 0 });
+    var data = Object.assign({}, m.data || {}), before = Object.assign({}, m.data || {}), next = !day.ev;
+    if (next === day.cal) delete data[day.date]; else data[day.date] = next ? 1 : 0;   // 暦と同じになるなら店の決めを消す
+    m.data = data; A.evRev = (A.evRev || 0) + 1; syncNeed();
+    redrawForEvent();
+    var code = A.code, own = Object.prototype.hasOwnProperty.call(data, day.date), send = { store: code, date: day.date, on: own ? data[day.date] === 1 : null, opId: rid('e') };
+    setSave('busy', '保存中…');
+    A.evQ = (A.evQ || Promise.resolve()).then(function () {
+      return callGAS('saveEvents', send).then(function (r) {
+        if (A.code !== code) return;
+        m.ver = r.ver; setSave('ok', '✓ 自動保存 ' + nowHm());
+      }).catch(function (e) {
+        if (A.code !== code) return;
+        m.data = before; A.evRev++; syncNeed(); redrawForEvent();
+        setSave('ng', '⚠ 催事の日を保存できませんでした');
+        toast(e.message);
+      });
+    });
+  }
+  function redrawForEvent() { if (A.screen === 'need') drawNeedFig(master('rules').data); else if (A.screen === 'shift') renderShift(); }
+  /** 見込みの出どころの字（例: 昨年の同じ曜日 12/22（月）× 直近の伸び 1.04・チラシの日） */
+  function evText(wd) {
+    if (!wd || !wd.s) return '直近8週の平均';
+    return wd.s + (wd.p && wd.p.length ? '・' + wd.p.join('・') + 'の日' : '') + (wd.own ? (wd.ev ? '・店で催事の日にした' : '・店で催事をやめた') : '');
   }
   function needAll() { A.need = C.needWeek(A.ctx); A.bn = {}; A.need.forEach(function (nd) { Object.keys(C.blankNeed(nd)).forEach(function (k) { A.bn[k] = true; }); }); }
   /** 型の部門の1日の人時の元（月の表から置いた帯の人時）。週を読んだとき・店を開いたときだけ数え直す（帯を動かしても必要は揺れない） */
@@ -266,7 +312,7 @@
     if (!A.ctx || A.baseW === A.W) return;
     A.baseW = A.W; A.base = A.W ? C.patBase(A.W.days, A.ctx) : null; A.st0 = A.W ? C.patStarts(A.W.days, A.ctx) : null;
     var key = JSON.stringify([A.base, A.st0]); if (key === A.baseKey) return;
-    A.baseKey = key; A.ctx.base = A.base; A.ctx.st0 = A.st0; needAll();
+    A.baseKey = key; A.ctx.base = A.base; A.ctx.st0 = A.st0; A.needKey = null;   // 必要は続く syncNeed で数え直す
   }
   /** 選べる部門（並びは店の部門の順）: 使う部門で人か持ち場か必要な人数がある部門・使わない部門でも人がいる部門 */
   function deptChoices() {
@@ -501,7 +547,7 @@
   function renderShift() {
     if (A.screen !== 'shift' || !A.S) return;
     var t0p = performance.now();
-    syncBase();
+    syncBase(); syncNeed();
     renderBand();
     var lc = layoutW(), n = A.t1 - A.t0, w = A.w, g = $('grid');
     var cols = $('cols'); clear(cols);
@@ -527,8 +573,9 @@
     var days = $('days'); clear(days);
     for (var d = 0; d < 7; d++) {
       (function (d) {
-        days.appendChild(h('button', { type: 'button', role: 'tab', class: 'day', 'data-d': String(d), 'aria-selected': String(d === A.day), onclick: function () { if (A.day !== d) { pushHist(); A.day = d; A.sel = null; renderShift(); } } },
-          h('span', { class: 'dl', text: C.dayLabel(A.week, d) }), h('span', { class: 'ds', id: 'ds' + d, text: '' }), lateOn() ? h('span', { class: 'lt', id: 'lt' + d, text: '' }) : null));
+        var wd = A.wp && A.wp.days[d], evOn = !!(wd && wd.ev);   // 催事の日（客の見込みを催事で出す日）は日のタブに「催」
+        days.appendChild(h('button', { type: 'button', role: 'tab', class: 'day' + (evOn ? ' evd' : ''), 'data-d': String(d), 'aria-selected': String(d === A.day), title: wd && wd.s ? 'レジの客の見込み: ' + evText(wd) : null, onclick: function () { if (A.day !== d) { pushHist(); A.day = d; A.sel = null; renderShift(); } } },
+          h('span', { class: 'dl', text: C.dayLabel(A.week, d) }, evOn ? h('span', { class: 'evb', text: '催', 'aria-label': '催事の日' }) : null), h('span', { class: 'ds', id: 'ds' + d, text: '' }), lateOn() ? h('span', { class: 'lt', id: 'lt' + d, text: '' }) : null));
       })(d);
     }
     var regOk = !A.dept || A.dept === 'reg';
@@ -1070,8 +1117,8 @@
   $('propose').addEventListener('click', function () {
     if (!A.W || !can('edit')) return;
     var t0 = performance.now();
-    syncBase();
-    var ctx = { store: A.ctx.store, org: A.ctx.org, tasks: A.ctx.tasks, staff: A.ctx.staff.filter(function (p) { return !p.off; }), rules: A.ctx.rules, pos: A.ctx.pos, P: A.ctx.P, pat: A.ctx.pat, base: A.ctx.base, st0: A.ctx.st0 };
+    syncBase(); syncNeed();
+    var ctx = { store: A.ctx.store, org: A.ctx.org, tasks: A.ctx.tasks, staff: A.ctx.staff.filter(function (p) { return !p.off; }), rules: A.ctx.rules, pos: A.ctx.pos, pos0: A.ctx.pos0, dayF: A.ctx.dayF, P: A.ctx.P, pat: A.ctx.pat, base: A.ctx.base, st0: A.ctx.st0 };
     var only = (A.dept || A.S.depts) ? editScope(true) : null;
     if ((A.dept || A.S.depts) && !only) { toast('置き直せる人がいません（自分の部門を選びます）'); return; }
     var keep = 0; A.W.days.forEach(function (bs) { bs.forEach(function (b) { if (b.fix && (!only || only[b.st]) && (!A.dept || barDeptOf(b) === A.dept)) keep++; }); });
@@ -2458,21 +2505,27 @@
   /** レジの必要な人数の図（読むだけ）: 曜日×15分・自動（POS）＋下の表で足した分（枠の印）。直すのは下の表 */
   function drawNeedFig(rules) {
     var box = $('needFig'); clear(box);
+    syncNeed();
     var ts = A.ctx.tasks, reg = C.regTask(ts.filter(function (t) { return !t.off; })), pos = A.S.pos, st = A.ctx.store;
     var when = posWhen(pos);
-    box.appendChild(h('div', { class: 'nfh' }, h('h3', { class: 'sh3', text: 'レジの必要な人数' }), h('span', { class: 'auto', text: '自動（POS）' }), when ? h('span', { class: 'posup', id: 'posUp', text: when }) : null, info('数＝その15分にレジに立つ人数（開ける台）・濃いほど多い。枠の印＝下の表で足した分。この図は読むだけ（直すのは下の表）。', 'レジの必要な人数の図')));
+    // 週（シフトを作るの週と同じ）: 予測は週ごとに違うので、図は選んだ週の日付で出す
+    var wkNav = h('div', { class: 'week nfwk', role: 'group', 'aria-label': '週' },
+      h('button', { type: 'button', class: 'ib', 'aria-label': '前の週', text: '◀', onclick: function () { goWeek(-1).then(function () { drawNeedFig(master('rules').data); }); } }),
+      h('span', { class: 'wl', text: C.dayLabel(A.week, 0).replace(/（.）$/, '') + '〜' + C.dayLabel(A.week, 6).replace(/（.）$/, '') + 'の週' }),
+      h('button', { type: 'button', class: 'ib', 'aria-label': '次の週', text: '▶', onclick: function () { goWeek(1).then(function () { drawNeedFig(master('rules').data); }); } }));
+    box.appendChild(h('div', { class: 'nfh' }, h('h3', { class: 'sh3', text: 'レジの必要な人数' }), wkNav, h('span', { class: 'auto', text: A.S.fc ? '自動（POS の見込み）' : '自動（POS）' }), when ? h('span', { class: 'posup', id: 'posUp', text: when }) : null, info('数＝その15分にレジに立つ人数（開ける台）・濃いほど多い。枠の印＝下の表で足した分。この図は読むだけ（直すのは下の表）。', 'レジの必要な人数の図')));
     if (!reg) { box.appendChild(h('p', { class: 'empty', text: '「人と作業」で種類が「レジ」の作業を使うと、ここにレジの人数が出ます。' })); return; }
     if (!pos) box.appendChild(h('p', { class: 'empty', text: 'POS の客の数がまだ入っていません。いまは下の表で足した分だけが出ます。' }));
     var base = { store: st, tasks: ts, rules: [], pos: A.ctx.pos, P: A.ctx.P };
     var auto = C.needWeek(base), tot = C.needWeek({ store: st, tasks: ts, rules: rules, pos: A.ctx.pos, P: A.ctx.P });
     var n = st.close - st.open, mx = 1;
     tot.forEach(function (dd) { dd.by[reg.id].forEach(function (v) { if (v > mx) mx = v; }); });
-    var cols = h('colgroup', null, h('col', { style: { width: '56px' } })); for (var i = 0; i < n; i++) cols.appendChild(h('col'));
-    var hr = h('tr', null, h('th', { class: 'stick', scope: 'col', text: '曜日' }));
+    var cols = h('colgroup', null, h('col', { style: { width: '104px' } })); for (var i = 0; i < n; i++) cols.appendChild(h('col'));
+    var hr = h('tr', null, h('th', { class: 'stick', scope: 'col', text: '日' }));
     for (var t = st.open; t < st.close; t++) hr.appendChild(h('th', { scope: 'col', class: t % 4 ? 'part' : 'hr', text: t % 4 ? '' : (t / 4) + '時' }));
     var tb = h('tbody'), added = 0;
     for (var d = 0; d < 7; d++) {   // 1コマは字と色の段（v0〜v8）だけ。説明の字は指を置いたときに作る（322コマでも軽く）
-      var tr = h('tr', null, h('th', { class: 'stick', scope: 'row', text: C.DAYS[d] }));
+      var tr = h('tr', null, h('th', { class: 'stick', scope: 'row' }, C.dayLabel(A.week, d), A.wp.days[d].ev ? h('span', { class: 'evb', text: '催', 'aria-label': '催事の日' }) : null));
       var a = auto[d].by[reg.id], b = tot[d].by[reg.id];
       for (var k = 0; k < n; k++) {
         var v = b[k], td = document.createElement('td');
@@ -2483,18 +2536,41 @@
       }
       tb.appendChild(tr);
     }
-    var tbl = h('table', { class: 'nft', 'aria-label': 'レジの必要な人数（曜日×15分・読むだけ）', style: { width: 'min(100%, ' + (56 + n * 30) + 'px)', minWidth: (56 + n * 14) + 'px' } }, cols, h('thead', null, hr), tb);
+    var tbl = h('table', { class: 'nft', 'aria-label': 'レジの必要な人数（日×15分・読むだけ）', style: { width: 'min(100%, ' + (104 + n * 30) + 'px)', minWidth: (104 + n * 14) + 'px' } }, cols, h('thead', null, hr), tb);
     tbl.addEventListener('mouseover', function (e) {
       var td = e.target; if (td.tagName !== 'TD' || td.title) return;
       var d = td.parentNode.sectionRowIndex, k = td.cellIndex - 1, v = tot[d].by[reg.id][k], ad = v - auto[d].by[reg.id][k];
-      td.title = C.DAYS[d] + ' ' + hm(st.open + k) + ' レジ ' + v + '人' + (ad > 0 ? '（自動 ' + (v - ad) + '＋足した ' + ad + '）' : '（自動）');
+      td.title = C.dayLabel(A.week, d) + ' ' + hm(st.open + k) + ' レジ ' + v + '人' + (ad > 0 ? '（自動 ' + (v - ad) + '＋足した ' + ad + '）' : '（自動）');
     });
     box.appendChild(h('div', { class: 'nfw' }, tbl));
     box.appendChild(h('p', { class: 'nfl' }, h('span', { class: 'addk' }), '足した分 ' + (added ? added + 'コマ' : 'なし')));
+    if (pos) box.appendChild(fcTable());
+  }
+  /**
+   * この週のレジの客の見込み（日ごと・0.3.0）: 1日の客（直近8週の同じ曜日との差）・出どころ・催事の日。
+   * 催事の日は店長・本部が押して替える（暦の催事をやめる・暦に無い催事を足す）。チーフ・閲覧は見るだけ
+   */
+  function fcTable() {
+    var base = A.S.pos.data, tb = h('tbody'), canEv = !!A.S.canEv;
+    var sum = function (a) { var s0 = 0; (a || []).forEach(function (v) { s0 += v; }); return s0; };
+    A.wp.days.forEach(function (wd, d) {
+      var b0 = sum(base.cust[d]), df = b0 > 0 && wd.s ? Math.round(100 * (wd.t / b0 - 1)) : null;
+      var cell;
+      if (!wd.can) cell = h('span', { class: 'evn', text: wd.k === 'h' || wd.k === 'a' ? '（祝日・年末年始などは日付どうし）' : '' });
+      else if (canEv) cell = h('button', { type: 'button', class: 'btn sm evt' + (wd.ev ? ' on' : ''), 'aria-pressed': String(wd.ev), 'data-date': wd.date, text: wd.ev ? '✓ 催事の日' : '＋ 催事の日', title: wd.ev ? '押すと、ふつうの日の見込みに戻す' : '押すと、昨年の近い時期で客の多い日（催事の日）の見込みにする', onclick: function () { toggleEvent(wd); } });
+      else cell = h('span', { class: 'evn', text: wd.ev ? '催事の日' : '' });
+      tb.appendChild(h('tr', { class: wd.ev ? 'evr' : null },
+        h('th', { scope: 'row', class: 'stick' }, C.dayLabel(A.week, d)),
+        h('td', { class: 'num' }, C.fmt(wd.t) + '人', df !== null && df !== 0 ? h('span', { class: 'fdf ' + (df > 0 ? 'up' : 'dn'), text: (df > 0 ? '＋' : '−') + Math.abs(df) + '%' }) : null),
+        h('td', { class: 'src', text: evText(wd) }),
+        h('td', null, cell)));
+    });
+    var note = A.S.fc ? (A.S.fc.demo ? '見本の店の見込みは作り物です。' : '') + '％＝直近8週の同じ曜日の平均との差。' + (canEv ? '催事の日は押して替えられます（すぐ保存）。' : '催事の日は店長か本部が決めます。') : '週の束の予測がまだ無いので、直近8週の同じ曜日の平均で出しています。';
+    return h('div', { class: 'fcw' }, h('h3', { class: 'sh3' }, 'この週のレジの客の見込み ', info(note, 'この週の客の見込み')), h('div', { class: 'tw' }, h('table', { class: 'mt fct', 'aria-label': 'この週のレジの客の見込み（日ごと）' }, headRow(['日', '1日の客（レジ）', '見込みの出どころ', '催事の日']), tb)));
   }
   function renderNeed() {
     var t0n = performance.now(), pos = A.S.pos;
-    setInfo($('needLead'), pos ? 'レジの人数は、POS の客の数から自動で出します（待ちの目安を満たす台数）。' : 'POS の客の数がまだ入っていません。入ると、レジの人数は自動で出ます。');
+    setInfo($('needLead'), !pos ? 'POS の客の数がまだ入っていません。入ると、レジの人数は自動で出ます。' : A.S.fc ? 'レジの人数は、POS の客の見込み（昨年の同じ時期 × 直近の伸び・催事の日）から自動で出します（待ちの目安を満たす台数）。' : 'レジの人数は、POS の客の数から自動で出します（待ちの目安を満たす台数）。');
     var wrap = $('needWrap'); clear(wrap);
     var rows = C.clone(master('rules').data), ts = A.ctx.tasks;
     function save() { editMaster('rules', rows, 'needErr'); drawNeedFig(rows); }
@@ -2967,7 +3043,8 @@
   // ================================================================ 利用ガイド（本文は窓口から・決まったタグと属性だけ残す・見たい所へ飛ぶ）
   var GOES = { 'shift-band': ['shift', 'band'], 'shift-head': ['shift', 'ghead'], 'shift-body': ['shift', 'gbody'], 'shift-totals': ['shift', 'totals'], 'shift-propose': ['shift', 'propose'], 'shift-views': ['shift', 'views'], 'shift-acts': ['shift', 'acts'], 'shift-copy': ['shift', 'copyBtn'], 'post': ['post', 'postWrap'], 'org': ['store', 'card-org'], 'pat': ['store', 'card-pat'], 'palette': ['shift', 'palette'], 'need': ['need', 'needWrap'], 'tasks': ['staff', 'sec-tasks'], 'people': ['staff', 'sec-people'], 'store': ['store', 'card-store'], 'params': ['store', 'card-params'], 'contract': ['store', 'card-contract'], 'log': ['log', 'logWrap'], 'month': ['month', 'monWrap'], 'month-import': ['month', 'monImpBtn', 'monBand'] };
   var ALLOW = { SECTION: ['id', 'data-role'], H3: ['id'], H4: [], P: ['class'], UL: [], OL: [], LI: [], B: [], STRONG: [], EM: [], SPAN: ['class'], DIV: ['class'], FIGURE: ['class'], FIGCAPTION: [], TABLE: [], THEAD: [], TBODY: [], TR: [], TH: [], TD: [], KBD: [], SMALL: [], BR: [], BUTTON: ['type', 'class', 'data-go'], IMG: ['src', 'alt', 'width', 'height'] };
-  // 属性ごとの決まり（無い属性は英数字と - _ 空白の 60 字まで）。画像は公開の写しの guide/ の webp だけ（外のアドレス・data: は出さない）
+  // 属性ごとの決まり（無い属性は英数字と - _ 空白の 60 字まで）。画像は本文の guide/〈名前〉.webp だけ（外のアドレス・data: は出さない）。
+  // 写真は公開の写しに置かない（0.3.0）: 名前を data-gimg に残し、ログインの後に窓口から受け取って入れる（それまでは同じ大きさの薄い地）
   var ATTR_OK = { 'data-go': function (v) { return Object.prototype.hasOwnProperty.call(GOES, v); }, type: function (v) { return v === 'button'; }, src: function (v) { return /^guide\/[a-z0-9_-]{1,40}\.webp$/.test(v); }, alt: function (v) { return v.length <= 120 && !/[\u0000-\u001f<>]/.test(v); }, width: function (v) { return /^\d{1,4}$/.test(v); }, height: function (v) { return /^\d{1,4}$/.test(v); } };
   function sanitizeGuide(html) {
     var doc = new DOMParser().parseFromString('<div>' + String(html || '') + '</div>', 'text/html');
@@ -2978,12 +3055,58 @@
         var allow = ALLOW[n.tagName]; if (!allow) { if (n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') clean(n, out); return; }
         var e = document.createElement(n.tagName.toLowerCase());
         allow.forEach(function (a) { if (!n.hasAttribute(a)) return; var v = n.getAttribute(a); if (ATTR_OK[a] ? !ATTR_OK[a](v) : !/^[A-Za-z0-9 _-]{1,60}$/.test(v)) return; e.setAttribute(a, v); });
-        if (e.tagName === 'IMG') { if (!e.getAttribute('src')) return; e.setAttribute('loading', 'lazy'); e.setAttribute('decoding', 'async'); }
+        if (e.tagName === 'IMG') { if (!e.getAttribute('src')) return; gimgPrep(e); }
         clean(n, e); out.appendChild(e);
       });
     }
     var frag = document.createDocumentFragment(); clean(doc.body.firstChild, frag); return frag;
   }
+  // ---- 利用ガイドの写真（0.3.0）: 節が見えそうになったら窓口に頼む（1回に4枚まで・同じ写真は1回）。受け取った写真はログインの間だけ覚える（ページの中だけ）
+  var GIMG = {}, GMISS = {}, gimgAsk = {}, gimgQ = [], gimgObs = null, gimgT = 0;
+  function gimgPrep(e) {
+    var name = e.getAttribute('src').slice(6), w = Number(e.getAttribute('width')) || 4, hh = Number(e.getAttribute('height')) || 3;
+    e.setAttribute('data-gimg', name); e.setAttribute('decoding', 'async');
+    if (GIMG[name]) { e.setAttribute('src', GIMG[name]); return; }
+    e.setAttribute('src', 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + hh + '"><rect width="100%" height="100%" fill="#f1f5f9"/></svg>'));
+    e.classList.add(GMISS[name] ? 'gmiss' : 'gwait');
+  }
+  function gimgWatch() {
+    var imgs = $('gbody2').querySelectorAll('img.gwait');
+    if (!imgs.length) return;
+    if (!gimgObs) gimgObs = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(function (es) { es.forEach(function (en) { if (en.isIntersecting) { gimgObs.unobserve(en.target); gimgNeed(en.target.getAttribute('data-gimg')); } }); }, { root: $('gbody2'), rootMargin: '900px 0px' }) : null;
+    Array.prototype.forEach.call(imgs, function (im) { if (gimgObs) gimgObs.observe(im); else gimgNeed(im.getAttribute('data-gimg')); });
+  }
+  function gimgNeed(name) {
+    if (!name || GIMG[name] || GMISS[name] || gimgAsk[name]) return;
+    gimgAsk[name] = true; gimgQ.push(name);
+    clearTimeout(gimgT); gimgT = setTimeout(gimgSend, 30);
+  }
+  function gimgSend() {
+    // 4 枚に満たない頼みは、本文で続く写真を足して 4 枚にする（読み進める先を先に受け取る・頼む回数を減らす）
+    var order = [];
+    Array.prototype.forEach.call($('gbody2').querySelectorAll('img[data-gimg]'), function (im) { var n = im.getAttribute('data-gimg'); if (order.indexOf(n) < 0) order.push(n); });
+    while (gimgQ.length) {
+      var batch = gimgQ.splice(0, 4), last = Math.max.apply(null, batch.map(function (n) { return order.indexOf(n); }));
+      for (var i = last + 1; i < order.length && batch.length < 4; i++) { var n = order[i]; if (!GIMG[n] && !GMISS[n] && !gimgAsk[n]) { gimgAsk[n] = true; batch.push(n); } }
+      gimgFetch(batch);
+    }
+  }
+  async function gimgFetch(names) {
+    var r = null;
+    try { r = await callGAS('getGuideImgs', { names: names }); } catch (_) { r = null; }
+    names.forEach(function (n) {
+      delete gimgAsk[n];
+      var b64 = r && r.imgs && r.imgs[n];
+      if (typeof b64 === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(b64) && gimgIsWebp(b64)) GIMG[n] = 'data:image/webp;base64,' + b64;
+      else if (r) GMISS[n] = true;   // 置き場に無い・形が違う（このページの間は頼み直さない）。通信の失敗は、次に開いたときに頼み直す
+      Array.prototype.forEach.call($('gbody2').querySelectorAll('img[data-gimg]'), function (im) {
+        if (im.getAttribute('data-gimg') !== n) return;
+        if (GIMG[n]) { im.setAttribute('src', GIMG[n]); im.classList.remove('gwait'); }
+        else if (GMISS[n]) { im.classList.remove('gwait'); im.classList.add('gmiss'); }
+      });
+    });
+  }
+  function gimgIsWebp(b64) { var h = atob(b64.slice(0, 16)); return h.slice(0, 4) === 'RIFF' && h.slice(8, 12) === 'WEBP'; }
   var guideLoaded = false, guideAt = '';
   async function openGuide(at) {
     var gd = $('gd'); if (!gd.open) gd.showModal();
@@ -2994,10 +3117,11 @@
         var r = await callGAS('getGuide', {});
         if (gw) gw.end(); clear(b0); b0.appendChild(sanitizeGuide(r.html));
         b0.appendChild(h('p', { class: 'ai2', text: '生成物の作成にAIを利用しています。' }));
-        guideLoaded = true; buildToc();
+        guideLoaded = true; buildToc(); gimgWatch();
       } catch (e) { if (gw) gw.end(); clear(b0); if (MB && retryable(e)) MB.error(b0, { title: '利用ガイドを読めませんでした', text: e.message, retryLabel: 'もう一度', onRetry: function () { openGuide(at); } }); else b0.appendChild(h('p', { class: 'err', text: e.message })); return; }
     }
     if (at) { var el = document.getElementById(at); if (el) { $('gbody2').scrollTop = el.offsetTop - 8; spy(at); } }
+    if (guideLoaded) gimgWatch();
   }
   function buildToc() {
     var toc = $('gtoc'); clear(toc);
@@ -3024,6 +3148,7 @@
     $('toGuide').hidden = false;
   });
   $('guideBtn').addEventListener('click', function () { openGuide(); });
+  $('gd').addEventListener('close', function () { if (gimgObs) { gimgObs.disconnect(); gimgObs = null; } });
   $('gdClose').addEventListener('click', function () { $('gd').close(); });
   $('toGuide').addEventListener('click', function () { openGuide(A.fromGuide); });
 

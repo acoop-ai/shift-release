@@ -1,1 +1,1 @@
-window.__shiftVer&&window.__shiftVer("shift-web-0.2.6");
+window.__shiftVer&&window.__shiftVer("shift-web-0.3.0");

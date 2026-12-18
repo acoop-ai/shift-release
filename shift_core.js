@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.2.6）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.3.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.2.6';
+  var VERSION = 'shift-core-0.3.0';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -301,6 +301,47 @@
     return out;
   }
   function needWeek(ctx) { var w = []; for (var d = 0; d < 7; d++) w.push(needDay(ctx, d)); return w; }
+  /**
+   * その週の客の数（0.3.0・週の束の予測）。pos＝直近 8 週の曜日の平均（15 分ごと）・fc＝束の予測（日 → { u, e, ev, p }）・ev＝店で決めた催事の日（日 → 1 / 0）。
+   * 日ごとに: 催事の日（店で決めた日か、暦で催事の日）は e（催事の見込み）・ほかは u。
+   *   w・e・E（昨年の日の数 × 伸び）: 1日の中の形は pos の同じ曜日のまま、1日の客を t（フルセルフは tf）に合わせる。
+   *   h・a（祝日・年末年始ほか）: 昨年のその日の 15 分ごと（c・f）。8 と予測の外の日: pos のまま。
+   * 返す: { pos: needDay が読む形（予測の日だけ替わる）, days: [{ date, k, s, t, ev, cal, own, can, p }] }。
+   *   ev＝この週の数で催事にしたか・cal＝暦で催事か・own＝店で決めたか・can＝催事の見込みがあるか（無い日は催事にできない）
+   */
+  function weekPos(pos, fc, week, evs) {
+    var days = [], out = null;
+    if (pos && Array.isArray(pos.cust) && pos.cust.length === 7) out = { open: pos.open, cust: pos.cust.slice(), items: pos.items, fs: pos.fs ? pos.fs.slice() : null };
+    var sum = function (a) { var s = 0; (a || []).forEach(function (v) { s += +v || 0; }); return s; };
+    var fit = function (a, t) { var s = sum(a); if (!(s > 0) || !(t >= 0)) return a; var m = t / s; return a.map(function (v) { return v * m; }); };
+    for (var d = 0; d < 7; d++) {
+      var date = addDays(week, d), r = fc && fc.days && has(fc.days, date) ? fc.days[date] : null;
+      var own = !!(evs && has(evs, date) && (evs[date] === 1 || evs[date] === 0));
+      var cal = !!(r && r.ev), can = !!(r && r.e), on = can && (own ? evs[date] === 1 : cal);
+      var x = r ? (on ? r.e : r.u) : null;
+      if (x && out) {
+        var w = out.cust[d] ? out.cust[d].length : 0;
+        if ((x.k === 'h' || x.k === 'a') && Array.isArray(x.c) && x.c.length === w) { out.cust[d] = x.c; if (out.fs && Array.isArray(x.f) && x.f.length === w) out.fs[d] = x.f; }
+        else if (x.k !== '8' && typeof x.t === 'number') { out.cust[d] = fit(out.cust[d], x.t); if (out.fs && typeof x.tf === 'number') out.fs[d] = fit(out.fs[d], x.tf); }
+      }
+      days.push({ date: date, k: x ? x.k : '', s: x ? x.s : '', t: out ? sum(out.cust[d]) : 0, ev: on, cal: cal, own: own, can: can, p: (r && r.p) || [] });
+    }
+    return { pos: out, days: days };
+  }
+  /**
+   * 型の部門の人時に掛ける日ごとの増減（0.3.0）: 予測で替えた日の客 ÷ 直近 8 週の同じ曜日の客。
+   * 予測の外の日・8 週のままの日・数の無い日は 1（pos＝8 週の平均・wp＝weekPos の返り）
+   */
+  function weekDayF(pos, wp) {
+    var f = [1, 1, 1, 1, 1, 1, 1];
+    if (!pos || !Array.isArray(pos.cust) || pos.cust.length !== 7 || !wp || !Array.isArray(wp.days)) return f;
+    for (var d = 0; d < 7; d++) {
+      var x = wp.days[d], b = 0;
+      (pos.cust[d] || []).forEach(function (v) { b += +v || 0; });
+      if (x && x.k && x.k !== '8' && b > 0 && x.t > 0) f[d] = Math.round(x.t / b * 100) / 100;
+    }
+    return f;
+  }
 
   // ================================================================ 出勤の置き方と仕事の型（0.2.5・0.2.6）
   // PO 2026-12-17: 部門の種類で出勤の置き方を分ける（大枠・店で部門ごとに変えられる）。
@@ -374,9 +415,9 @@
   }
   /** 部門の型を1つにまとめた割合（3つの時間・%） */
   function patShares(pt) { var s = [0, 0, 0]; (pt.parts || []).forEach(function (x) { for (var j = 0; j < 3; j++) s[j] += x.p[j] * x.w / 100; }); return s; }
-  /** 曜日の客の差（その曜日の客 ÷ 7 曜日の平均）。客の数が無ければ 1 */
+  /** 曜日の客の差（その曜日の客 ÷ 7 曜日の平均）。8 週の平均（pos0）があればそれから（予測の増減は dayF で掛ける）。客の数が無ければ 1 */
   function dayIdx(ctx, d) {
-    var pos = ctx.pos; if (!pos || !Array.isArray(pos.cust) || pos.cust.length !== 7) return 1;
+    var pos = ctx.pos0 || ctx.pos; if (!pos || !Array.isArray(pos.cust) || pos.cust.length !== 7) return 1;
     var t = pos.cust.map(function (r) { return (r || []).reduce(function (a, v) { return a + (v || 0); }, 0); }), m = t.reduce(function (a, v) { return a + v; }, 0) / 7;
     return m > 0 ? t[d] / m : 1;
   }
@@ -1455,7 +1496,7 @@
     hm: hm, parseHm: parseHm, parseRange: parseRange, fmt: fmt, hours: hours, signedH: signedH, has: has, clone: clone,
     normParams: normParams, contractOf: contractOf,
     erlangB: erlangB, erlangC: erlangC, lanes: lanes, svcSec: svcSec,
-    taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek, PAT_BANDS: PAT_BANDS, DEFAULT_PAT: DEFAULT_PAT, defaultPat: defaultPat, patOf: patOf, patOn: patOn, patFixed: patFixed, patStart: patStart, patStartOf: patStartOf, patStarts: patStarts, patHelp: patHelp, MODES: MODES, MODE_NAME: MODE_NAME, DEFAULT_START: DEFAULT_START, patShares: patShares, patBase: patBase, patHours: patHours, patEdges: patEdges, patNeed: patNeed, dayIdx: dayIdx, modeOf: modeOf, regTarget: regTarget, shareOk: shareOk,
+    taskMap: taskMap, regTask: regTask, attTask: attTask, needDay: needDay, needWeek: needWeek, weekPos: weekPos, weekDayF: weekDayF, PAT_BANDS: PAT_BANDS, DEFAULT_PAT: DEFAULT_PAT, defaultPat: defaultPat, patOf: patOf, patOn: patOn, patFixed: patFixed, patStart: patStart, patStartOf: patStartOf, patStarts: patStarts, patHelp: patHelp, MODES: MODES, MODE_NAME: MODE_NAME, DEFAULT_START: DEFAULT_START, patShares: patShares, patBase: patBase, patHours: patHours, patEdges: patEdges, patNeed: patNeed, dayIdx: dayIdx, modeOf: modeOf, regTarget: regTarget, shareOk: shareOk,
     brkSlots: brkSlots, lenForWork: lenForWork, workOf: workOf, onAt: onAt, taskAt: taskAt, fixBreak: fixBreak, segsFrom: segsFrom,
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
