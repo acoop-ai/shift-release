@@ -264,6 +264,25 @@ table.nft td.v5{background:hsl(207,64%,63%);}table.nft td.v6{background:hsl(207,
 table.nft td.add{box-shadow:inset 0 0 0 2px #b45309;}
 .nfl{font-size:12.5px;color:var(--muted);margin:6px 0 0;}
 .nfl .addk{display:inline-block;width:16px;height:12px;vertical-align:-1px;margin:0 4px 0 10px;box-shadow:inset 0 0 0 2px #b45309;border-radius:2px;}
+/* 0.3.0 レジの客の見込み: 催事の日の印（日のタブ・図の行）・週・日ごとの出どころの表 */
+.evb{display:inline-block;margin-left:4px;padding:0 4px;border-radius:4px;background:#b45309;color:#fff;font-size:11px;font-weight:700;line-height:16px;vertical-align:1px;}
+.day[aria-selected="true"] .evb{background:#fff;color:#b45309;}
+.nfh .nfwk{gap:4px;}
+.nfh .nfwk .wl{min-width:8.5em;font-size:14px;}
+.fcw{margin-top:10px;}
+table.mt.fct{min-width:0;width:auto;}
+table.fct td.num{text-align:right;font-variant-numeric:tabular-nums;}
+table.nft tbody th.stick{white-space:nowrap;}
+table.fct td.src{white-space:normal;min-width:18em;max-width:40em;color:#334155;}
+.fcw .tw{display:inline-block;max-width:100%;vertical-align:top;}
+@media (max-width:600px){table.fct td.src{min-width:12em;}#needWrap td.stick select{max-width:10.5em;}}
+table.fct tr.evr th,table.fct tr.evr td{background:#fff7ed;}
+table.fct .fdf{display:inline-block;margin-left:6px;font-size:12px;font-weight:700;}
+table.fct .fdf.up{color:var(--over);}
+table.fct .fdf.dn{color:var(--short);}
+table.fct .evn{color:var(--muted);font-size:12.5px;}
+.btn.evt{min-height:30px;}
+.btn.evt.on{background:#b45309;border-color:#b45309;color:#fff;font-weight:700;}
 .sh3{font-size:16px;margin:10px 0 2px;}
 #h-needAdd{display:inline-block;}
 .nfig .empty{color:var(--muted);font-size:13px;margin:4px 0;}
@@ -358,6 +377,10 @@ dialog.guide::backdrop{background:rgba(15,23,42,.45);}
 /* 0.1.2 ガイドの写真（作り物の店で撮った番号つきの画面）・番号の丸は写真の丸と同じ色 */
 .gbody figure.shot{padding:6px;background:#fff;}
 .gbody figure.shot img{display:block;max-width:100%;height:auto;border-radius:6px;border:1px solid var(--border);}
+.gbody figure.shot img.gwait{animation:gpulse 1.2s ease-in-out infinite;}
+@keyframes gpulse{50%{opacity:.55;}}
+@media (prefers-reduced-motion:reduce){.gbody figure.shot img.gwait{animation:none;}}
+.gbody figure.shot img.gmiss{border-style:dashed;}
 .gbody .no.pin{background:#c2410c;}
 .gbody figure.shot figcaption .no{margin-left:6px;}
 .gbody figure.paste{font-size:12.5px;overflow-x:auto;}
