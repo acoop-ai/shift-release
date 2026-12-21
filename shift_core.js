@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.3.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.4.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.3.0';
+  var VERSION = 'shift-core-0.4.0';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -673,8 +673,8 @@
 
   // ================================================================ 見張り（止めない・印と理由）
   function availOf(p, d) { var a = p && p.avail && p.avail[d]; return a && a.length === 2 ? a : null; }
-  /** 7日の帯の見張り。[{ d, id（帯）, st（人）, kind, msg }]。kind: avail・job・dayMax・break・weekMax・overlap */
-  function warnings(days, ctx) {
+  /** 7日の帯の見張り。[{ d, id（帯）, st（人）, kind, msg }]。kind: avail・job・dayMax・break・weekMax・overlap。wish（wishWeek の形）があれば、その日の希望が曜日の入れる時間より先 */
+  function warnings(days, ctx, wish) {
     var P = ctx.P, map = staffMap(ctx.staff), tm = taskMap(ctx.tasks), out = [], wk = {};
     (days || []).forEach(function (bars, d) {
       var byP = {};
@@ -682,8 +682,11 @@
         var p = map[b.st]; if (!p) return;
         (byP[b.st] = byP[b.st] || []).push(b);
         wk[b.st] = (wk[b.st] || 0) + workOf(b);
-        var a = availOf(p, d);
-        if (!a) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: DAYS[d] + '曜は入れない日' });
+        var a = availOf(p, d), wv = wish && wish[d] ? wish[d][b.st] : undefined;
+        if (wv === 'x') out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '希望で出られない日' });
+        else if (Array.isArray(wv)) { if (b.s < wv[0] || b.e > wv[1]) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '希望の時間（' + hm(wv[0]) + '〜' + hm(wv[1]) + '）の外' }); }
+        else if (wv === 'o' && !a) { /* 希望で出られる日（曜日の入れる時間が無い曜日） */ }
+        else if (!a) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: DAYS[d] + '曜は入れない日' });
         else if (b.s < a[0] || b.e > a[1]) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '入れる時間（' + hm(a[0]) + '〜' + hm(a[1]) + '）の外' });
         var bad = {};
         b.segs.forEach(function (g) { if (g.t && (p.jobs || []).indexOf(g.t) < 0) bad[g.t] = true; });
@@ -798,12 +801,15 @@
     var only = opts && opts.only ? opts.only : null, dmP = deptMap(ctx.org), tdP = taskDept(ctx.tasks), smP = staffMap(ctx.staff);
     var offs = opts && opts.off ? opts.off : null;       // 月の表の公休・有休（[7]{ 人の番号: 字 }）
     var dOnly = opts && opts.dept ? opts.dept : null;   // 部門の表で提案: その部門の帯だけを置き直す（同じ人のほかの部門の帯は残す・その日は置かない）
+    var wish = opts && opts.wish ? opts.wish : null;    // 希望（0.4.0・wishWeek の形）: 'x' の日は置かない・[s, e] の日はその時間の中だけ・'o' は曜日の入れる時間
+    var dSel = opts && opts.days ? opts.days : null;    // 置き直す日（[7] 真偽・1か月の提案で月の外と今日より前を外す）。外の日の帯は全部そのまま残し、週の契約に数える
     var tasks = (ctx.tasks || []).filter(function (t) { return !t.off; });
     var tids = tasks.map(function (t) { return t.id; });
     var staff = (ctx.staff || []).filter(function (p) { return !only || only[p.id]; }), days = [], need = [], cov = [], used = {}, left = {}, blank = [];
     var minW = Math.max(1, Math.round(P.minLen * 4));
     for (var d = 0; d < 7; d++) {
-      days[d] = ((plan && plan.days && plan.days[d]) || []).filter(function (b) { return b.fix || (only && !only[b.st]) || (dOnly && barDept(b, smP[b.st], tdP) !== dOnly); }).map(function (b) { var c = clone(b); if (!c.fix) c._keep = true; return c; });
+      var keepAll = !!dSel && !dSel[d];
+      days[d] = ((plan && plan.days && plan.days[d]) || []).filter(function (b) { return keepAll || b.fix || (only && !only[b.st]) || (dOnly && barDept(b, smP[b.st], tdP) !== dOnly); }).map(function (b) { var c = clone(b); if (!c.fix) c._keep = true; return c; });
       var nd0 = needDay(ctx, d), rt = regTarget(nd0, ctx), rg = regTask(ctx.tasks);
       need[d] = nd0.by; blank[d] = blankNeed(nd0);
       if (rt && rg) { need[d] = Object.assign({}, nd0.by); need[d][rg.id] = rt; }   // レジは必要＋余分を目ざす（余った人は応援に回す）
@@ -819,7 +825,12 @@
     });
     var seq = 0;
     function windows(p, d) {
-      var a = availOf(p, d); if (!a || used[p.id][d] || (offs && offs[d] && offs[d][p.id])) return null;   // 月の表の公休・有休の日は置かない
+      if (dSel && !dSel[d]) return null;
+      var a = availOf(p, d), wv = wish && wish[d] ? wish[d][p.id] : undefined;
+      if (wv === 'x') return null;                       // 希望で出られない日（希望の日だけの人の、書いていない日も）
+      if (Array.isArray(wv)) a = wv;                     // 希望の時刻＝その日はその時間の中だけ（曜日の入れる時間より先）
+      else if (wv === 'o' && !a) a = [0, 96];            // ○で、曜日の入れる時間が無い日＝部門の時間の中
+      if (!a || used[p.id][d] || (offs && offs[d] && offs[d][p.id])) return null;   // 月の表の公休・有休の日は置かない
       // 帯を置く幅＝その人が出る部門の時間（レジは営業時間・ほかの部門は 7:00 からなど）の中
       var s0 = 96, e0 = 0;
       deptsOf(p, tdP).forEach(function (k) { var sp = deptSpan(dmP[k], st); s0 = Math.min(s0, sp[0]); e0 = Math.max(e0, sp[1]); });
@@ -1427,6 +1438,67 @@
     (rows || []).forEach(function (r) { for (var d = 0; d < 7; d++) { var v = r.days && r.days[addDays(week, d)]; if (PLAN_OFF[v]) out[d][r.pid] = v; } });
     return out;
   }
+  // ================================================================ 希望（0.4.0・PO 2026-12-21「まずはどの日に出勤できるか希望を元に入れる」）
+  //   希望の1行＝店×月×人（部門によらない・人の都合）。中身＝{ 'YYYY-MM-DD': '○' | '×' | [始め, 終わり]（15 分の数）}。無い日＝書いていない。
+  //   ○か時刻を1日でも書いた人は、その月は「希望の日だけ」に置く（書いていない日は出ない）。×だけの人は、×の日を避けて曜日の入れる時間で置く。
+  //   時刻＝その日はその時間の中だけ（曜日の入れる時間より先）。○＝曜日の入れる時間（無い曜日は部門の時間）。
+  var WISH_YES = '○', WISH_NO = '×';
+  function isWishV(v) { return v === WISH_YES || v === WISH_NO || (Array.isArray(v) && v.length === 2 && isInt(v[0]) && isInt(v[1]) && v[0] >= 0 && v[1] <= 96 && v[1] > v[0]); }
+  function wishPos(v) { return v === WISH_YES || Array.isArray(v); }
+  /** 人の月の希望が「希望の日だけ」か（○か時刻が1日でもある） */
+  function wishOnly(days) { return Object.keys(days || {}).some(function (dt) { return wishPos(days[dt]); }); }
+  /**
+   * 週の希望: 希望の行 [{ pid, days }]（週にかかる月の行を全部）→ [7]{ 人の番号: 'x' | 'o' | [s, e] }。
+   * 'x'＝置かない（×・希望の日だけの人の書いていない日）・'o'＝○・[s, e]＝その時間の中だけ。書いていない人・日は入れない（曜日の入れる時間のまま）
+   */
+  function wishWeek(rows, week) {
+    var out = [{}, {}, {}, {}, {}, {}, {}], by = {}, only = {};
+    (rows || []).forEach(function (r) {
+      var m = by[r.pid] || (by[r.pid] = {});
+      Object.keys(r.days || {}).forEach(function (dt) { m[dt] = r.days[dt]; if (wishPos(r.days[dt])) only[r.pid + '|' + dt.slice(0, 7)] = true; });
+    });
+    Object.keys(by).forEach(function (pid) {
+      for (var d = 0; d < 7; d++) {
+        var dt = addDays(week, d), v = by[pid][dt];
+        if (v === WISH_NO) out[d][pid] = 'x';
+        else if (Array.isArray(v)) out[d][pid] = [v[0], v[1]];
+        else if (v === WISH_YES) out[d][pid] = 'o';
+        else if (only[pid + '|' + dt.slice(0, 7)]) out[d][pid] = 'x';
+      }
+    });
+    return out;
+  }
+  /** 希望の字（ますと読み上げ）: ○・×・9:00〜13:00 */
+  function wishText(v) { return v === WISH_YES || v === WISH_NO ? v : Array.isArray(v) ? hm(v[0]) + '〜' + hm(v[1]) : ''; }
+  /**
+   * 窓口で確かめる: 希望に書く行 [{ pid, set: { 日: '○' | '×' | [s, e] | '' } }]（月 month）。allow＝直せる部門（null＝全部）。
+   * 人＝この店の人（やめた人は不可）で、直せる部門に出る人・日＝その月の日。返す { ok, rows | msg }
+   */
+  function checkWish(rows, month, ctx, allow) {
+    var bad = function (m) { return { ok: false, msg: m }; };
+    if (!isMonth(month)) return bad('月の形が違います');
+    if (!Array.isArray(rows) || !rows.length || rows.length > 150) return bad('希望の行の形が違います（1〜150 行）');
+    var map = staffMap(ctx.staff), td = taskDept(ctx.tasks), days = {}, seen = {}, out = [];
+    monthDates(month).forEach(function (x) { days[x.date] = true; });
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || typeof r !== 'object' || typeof r.pid !== 'string' || has(seen, r.pid)) return bad('希望の行の形が違います');
+      seen[r.pid] = true;
+      var p = map[r.pid];
+      if (!p || p.off) return bad('この店の人ではありません');
+      if (allow && !deptsOf(p, td).some(function (k) { return allow.indexOf(k) >= 0; })) return { ok: false, denied: true, msg: p.name + 'さんは、直せる部門の人ではありません' };
+      if (!r.set || typeof r.set !== 'object' || Array.isArray(r.set)) return bad('希望の行の形が違います');
+      var set = {}, ks = Object.keys(r.set);
+      if (!ks.length || ks.length > 31) return bad('希望の行の形が違います');
+      for (var j = 0; j < ks.length; j++) {
+        var v = r.set[ks[j]];
+        if (!has(days, ks[j]) || (v !== '' && !isWishV(v))) return bad('希望の日か字が違います（○・×・時刻）');
+        set[ks[j]] = Array.isArray(v) ? [v[0], v[1]] : v;
+      }
+      out.push({ pid: r.pid, set: set });
+    }
+    return { ok: true, rows: out };
+  }
   /**
    * 窓口で確かめる: 月の表に書く行 [{ pid, set: { 日: 字 | '' }, start: { 日: 15 分の数 } }]（部門 dept・月 month）。
    * 人＝この店の人でその部門に出る人・日＝その月の日・字＝出／公休／有休／''（消す）・始まり＝部門の時間の中。返す { ok, rows | msg }
@@ -1501,6 +1573,7 @@
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
+    WISH_YES: WISH_YES, WISH_NO: WISH_NO, isWishV: isWishV, wishOnly: wishOnly, wishWeek: wishWeek, wishText: wishText, checkWish: checkWish,
     PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
     isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId
   };
