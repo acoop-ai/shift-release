@@ -792,3 +792,45 @@ table.mt.pat td.patoff{background:#f1f5f9;}
 table.ptab tr.helprow th,table.ptab tr.helprow td{background-image:repeating-linear-gradient(135deg,rgba(148,163,184,.10) 0 4px,rgba(255,255,255,0) 4px 9px);}
 table.ptab .sw.hp{background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.5) 0 3px,rgba(255,255,255,0) 3px 6px);}
 .nfh button.info{margin-left:4px;}
+
+/* ---- 8 本部応援（全店・0.4.1）: 店を1行・時間は同じ目盛りの棒（0から）・押した行のすぐ下に中身と「確かめた」 */
+.hsum{font-size:14.5px;}
+.hsum b.hneed{color:#9a3412;}
+table.htab{min-width:0;width:auto;}
+table.htab th.stick{min-width:9em;}
+table.htab tr.hrow{cursor:pointer;}
+table.htab tr.hrow:hover th,table.htab tr.hrow:hover td{background:#f0f7ff;}
+table.htab tr.hrow.on th,table.htab tr.hrow.on td{background:var(--accentBg);}
+table.htab tr.hrow.none{cursor:default;color:var(--muted);}
+table.htab .hsb{border:0;background:none;padding:0;min-height:32px;font:inherit;font-weight:700;color:#0b3d75;cursor:pointer;display:flex;align-items:center;gap:6px;text-align:left;}
+table.htab .hsb .tri{font-size:11px;color:var(--accent);width:1em;}
+table.htab .hsn{padding-left:calc(1em + 6px);}
+table.htab td.num{text-align:right;font-variant-numeric:tabular-nums;}
+table.htab td.hbar{min-width:200px;}
+table.htab .hbt{display:inline-block;width:140px;height:12px;background:#f1f5f9;border-radius:3px;vertical-align:middle;position:relative;}
+table.htab .hb{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:3px;}
+table.htab .hbn{display:inline-block;min-width:3.5em;text-align:right;margin-left:8px;font-variant-numeric:tabular-nums;}
+table.htab>tbody>tr.hdet>td{white-space:normal;background:#fbfdff;border-bottom:2px solid var(--accent);padding:8px 10px;}
+.hst{display:inline-block;font-size:13px;font-weight:700;border-radius:999px;padding:1px 8px;white-space:nowrap;}
+.hst.ok{background:#e0f2fe;color:#0b3d75;}
+.hst.chg{background:#ffedd5;color:#9a3412;}
+.hst.wait{background:#f1f5f9;color:#334155;}
+.hst.none{color:var(--muted);font-weight:400;}
+table.mtab tr.grow th.stick .hst{display:block;margin-top:2px;width:max-content;font-size:12px;}
+.hdp table.hdt{border-collapse:separate;border-spacing:0;font-size:14px;margin:4px 0 8px -6px;}
+.hdp table.hdt th,.hdp table.hdt td{border-bottom:1px solid var(--border);padding:3px 10px 3px 0;text-align:left;white-space:nowrap;}
+.hdp table.hdt td.num{text-align:right;font-variant-numeric:tabular-nums;}
+.hdp table.hdt thead th{color:#334155;font-size:13px;position:static;background:none;}
+.hdp table.hdt th:first-child,.hdp table.hdt td:first-child,.hdp table.hdt thead th:first-child{position:sticky;left:0;top:auto;z-index:1;padding-left:6px;background:#fbfdff;}   /* 横に送っても「日」が残る（スマホの幅） */
+table.mt.hct{min-width:0;width:auto;}
+.hgrid{display:flex;gap:12px 20px;align-items:flex-start;flex-wrap:wrap;}
+.hgrid .htw{flex:0 1 auto;max-width:100%;}
+.hcbox{flex:0 0 auto;}
+.hcbox .sh3{margin-top:0;}
+table.mt.hct input.num{width:6em;}
+.tyen.tg b{color:#0b3d75;}
+/* 本部が本部応援を直す（行の中の欄・0.4.1） */
+.hdp table.hdt td{padding-top:4px;padding-bottom:4px;}
+.hdp table.hdt td.htm>span{margin:0 4px;}
+.hdp table.hdt select.bad{border-color:var(--short);background:#fff5f5;}
+.hdp .hnote{font-size:13.5px;color:#334155;margin:0 0 8px;}

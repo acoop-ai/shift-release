@@ -6,9 +6,14 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src https://accounts.google.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>【ヒトトキ】業務シフト管理</title>
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<!-- home-icon -->
+<link rel="icon" href="home/tab.svg?v=2b7b9652" type="image/svg+xml">
+<link rel="apple-touch-icon" href="home/icon-180.png?v=2b7b9652">
+<link rel="manifest" href="home/manifest.webmanifest?v=2b7b9652">
+<meta name="apple-mobile-web-app-title" content="ヒトトキ">
+<!-- /home-icon -->
 <link rel="stylesheet" href="mitsubachi.css?v=0.4.1">
-<link rel="stylesheet" href="styles.css?v=0.4.0">
+<link rel="stylesheet" href="styles.css?v=0.4.1">
 </head>
 <body>
 <header class="top" id="top">
@@ -170,6 +175,29 @@
     <section class="scr" id="scr-log" hidden aria-labelledby="h-log">
       <h2 id="h-log" class="sh">記録 <button type="button" class="info" id="logInfo" aria-label="記録（押すと開く）" aria-expanded="false" title="だれが・いつ・何を直したか。新しい順。" data-info="だれが・いつ・何を直したか。新しい順。">ⓘ</button></h2>
       <div class="tw" id="logWrap"></div>
+    </section>
+
+    <!-- 8 本部応援（全店・本部と管理者だけ） -->
+    <section class="scr" id="scr-help" hidden aria-labelledby="h-help">
+      <h2 id="h-help" class="sh">本部応援（全店） <button type="button" class="info" id="helpLead" aria-label="本部応援（全店）の見方（押すと開く）" aria-expanded="false" title="店が置いた本部応援を、店ごとに1行で見る。行を押すと、その店の日・人・時刻が行のすぐ下に開き、「この中身で確かめた」を押せる。費用＝時間 × 本部の区分の平均の時給（店の人件費には入れない）。" data-info="店が置いた本部応援を、店ごとに1行で見る。行を押すと、その店の日・人・時刻が行のすぐ下に開き、「この中身で確かめた」を押せる。費用＝時間 × 本部の区分の平均の時給（店の人件費には入れない）。">ⓘ</button></h2>
+      <div class="band" id="helpBand">
+        <div class="brow">
+          <div class="week" role="group" aria-label="月">
+            <button type="button" class="ib" id="hPrev" aria-label="前の月">◀</button>
+            <span class="wl" id="hLabel"></span>
+            <button type="button" class="ib" id="hNext" aria-label="次の月">▶</button>
+          </div>
+          <div class="hsum" id="helpSum" aria-live="polite"></div>
+        </div>
+      </div>
+      <div class="hgrid">
+        <div class="tw htw" id="helpWrap"></div>
+        <div class="hcbox">
+          <h3 class="sh3" id="sec-hqcls">本部の区分と平均の時給 <button type="button" class="info" id="hqclsInfo" aria-label="区分と平均の時給（押すと開く）" aria-expanded="false" title="本部応援の費用は、この平均の時給 × 時間で出す（人ごとの時給は持たない）。直せるのは管理者だけ。書くと自動で保存。" data-info="本部応援の費用は、この平均の時給 × 時間で出す（人ごとの時給は持たない）。直せるのは管理者だけ。書くと自動で保存。">ⓘ</button></h3>
+          <div class="tw hctw" id="hqclsWrap"></div>
+          <p class="err" id="hqclsErr" role="alert"></p>
+        </div>
+      </div>
     </section>
   </main>
 </div>
