@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.4.0';
+  var VERSION = 'shift-core-0.4.1';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -1081,11 +1081,13 @@
       if (!b || typeof b !== 'object' || Array.isArray(b)) return { ok: false, msg: '帯の形が違います' };
       if (typeof b.id !== 'string' || !ID_RE.test(b.id) || has(seen, b.id)) return { ok: false, msg: '帯の番号が違います' };
       seen[b.id] = true;
-      var gst = null;   // 本部応援（名簿に無い・その日だけ）: st＝g_…・g＝{ n: 名前, d: 部門 }
+      var gst = null;   // 本部応援（名簿に無い・その日だけ）: st＝g_…・g＝{ n: 名前, d: 部門, c: 本部の区分（任意・0.4.1）}
       if (b.g !== undefined && b.g !== null) {
         var gn = b.g && typeof b.g === 'object' ? cleanText(b.g.n, 20) : null;
         if (typeof b.st !== 'string' || !GUEST_RE.test(b.st) || has(map, b.st) || !gn || typeof b.g.d !== 'string' || !has(dm, b.g.d)) return { ok: false, msg: '本部応援の形が違います（名前は 1〜20 字・店の部門）' };
+        if (b.g.c !== undefined && b.g.c !== null && b.g.c !== '' && (typeof b.g.c !== 'string' || !HQCLS_RE.test(b.g.c))) return { ok: false, msg: '本部応援の区分が違います' };
         gst = { n: gn, d: b.g.d };
+        if (b.g.c) gst.c = b.g.c;
       } else if (typeof b.st !== 'string' || !has(map, b.st)) return { ok: false, msg: 'この店の人ではありません' };
       if (![b.s, b.e, b.b, b.bl].every(isInt)) return { ok: false, msg: '時刻の形が違います' };
       if (b.s < lo || b.e > hi || b.e - b.s < 1) return { ok: false, msg: '時刻が営業時間（前後1時間まで）と部門の時間の外です' };
@@ -1558,6 +1560,72 @@
     return out;
   }
 
+  // ---------------------------------------------------------------- 本部応援（0.4.1）
+  // 本部の区分（管理者が1回入れる・人ごとの時給は持たない）: [{ id, name, yen（平均の時給・未設定＝null）}]。
+  // 帯の g.c＝区分の番号（無い・知らない番号＝最初の区分）。費用＝働く時間 × 区分の平均の時給（店の人件費には入れない＝見えるようにするだけ）
+  var HQCLS_RE = /^[a-z0-9]{1,12}$/;
+  var DEFAULT_HQCLS = [{ id: 'sya', name: '社員', yen: null }, { id: 'syk', name: '嘱託', yen: null }];
+  function hqClsOf(list) { return Array.isArray(list) && list.length ? list : DEFAULT_HQCLS; }
+  function hqClsAt(list, c) { var l = hqClsOf(list); for (var i = 0; i < l.length; i++) if (l[i].id === c) return l[i]; return l[0]; }
+  /** 区分の表を確かめる（管理者が直すとき）: 1〜8 行・番号は英小文字と数字・名前は 1〜10 字・平均の時給は 0〜10000 円か空 */
+  function checkHqCls(list) {
+    if (!Array.isArray(list) || !list.length || list.length > 8) return { ok: false, msg: '区分は 1〜8 つです' };
+    var out = [], seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var x = list[i];
+      if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !HQCLS_RE.test(x.id) || has(seen, x.id)) return { ok: false, msg: '区分の番号が違います' };
+      seen[x.id] = true;
+      var n = cleanText(x.name, 10); if (!n) return { ok: false, msg: '区分の名前は 1〜10 字です' };
+      var y = x.yen === null || x.yen === undefined || x.yen === '' ? null : x.yen;
+      if (y !== null && !(isInt(y) && y >= 0 && y <= 10000)) return { ok: false, msg: n + 'の平均の時給は 0〜10000 円です' };
+      out.push({ id: x.id, name: n, yen: y });
+    }
+    return { ok: true, list: out };
+  }
+  /**
+   * 週の帯 → 本部応援の控え（シフトの行の「本部応援」の列・書くたびに作り直す）:
+   * { g: [[曜日, 人の番号, 名前, 部門, 区分, 始め, 終わり, 働く 15 分の数, 部門の名前]], o: [曜日ごとの店の人の働く 15 分の数（本部応援を除く）] }。
+   * dn＝{ 部門の番号: 名前 }（全店の画面が、店ごとのマスターを読まずに部門の名前を出すため）
+   */
+  function helpOf(days, dn) {
+    var g = [], o = [0, 0, 0, 0, 0, 0, 0];
+    (days || []).forEach(function (bs, d) {
+      (bs || []).forEach(function (b) {
+        if (!b) return;
+        var w = workOf(b);
+        if (b.g) g.push([d, b.st, b.g.n, b.g.d, b.g.c || '', b.s, b.e, w, (dn && has(dn, b.g.d) ? dn[b.g.d] : '') || b.g.d]); else o[d] += w;
+      });
+    });
+    return { g: g, o: o };
+  }
+  /**
+   * その月の本部応援（週の控え → 月の日だけ）。weeks: [{ week, h: helpOf の形 }]。
+   * 返す { rows: [{ date, week, d, st, n, dept, dn（部門の名前）, c, s, e, w }]（日・始めの順）, own: 店の人の働く 15 分の数（その月の日）, help: 本部応援の 15 分の数 }
+   */
+  function helpMonth(weeks, month) {
+    var rows = [], own = 0, help = 0;
+    (weeks || []).forEach(function (x) {
+      if (!x || !x.h) return;
+      (x.h.o || []).forEach(function (q, d) { if (monthOfDate(addDays(x.week, d)) === month) own += Number(q) || 0; });
+      (x.h.g || []).forEach(function (r) {
+        var date = addDays(x.week, r[0]);
+        if (monthOfDate(date) !== month) return;
+        rows.push({ date: date, week: x.week, d: r[0], st: r[1], n: r[2], dept: r[3], dn: r[8] || r[3], c: r[4], s: r[5], e: r[6], w: r[7] });
+        help += r[7];
+      });
+    });
+    rows.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.s - b.s || (a.st < b.st ? -1 : 1); });
+    return { rows: rows, own: own, help: help };
+  }
+  /** 本部応援の月の指紋（本部が「確かめた」後に、店か本部が直したかを見分ける。中身＝日・人・名前・部門・区分・時刻） */
+  function helpFp(rows) { return hashId(JSON.stringify((rows || []).map(function (r) { return [r.date, r.st, r.n, r.dept, r.c, r.s, r.e, r.w]; }))); }
+  /** 本部応援の費用（円）: 行ごとに働く時間 × 区分の平均の時給。平均の時給が空の区分は数えず、noRate に数える */
+  function helpYen(rows, cls) {
+    var yen = 0, noRate = 0;
+    (rows || []).forEach(function (r) { var k = hqClsAt(cls, r.c); if (k.yen === null || k.yen === undefined) noRate += r.w; else yen += r.w / 4 * k.yen; });
+    return { yen: Math.round(yen), noRate: noRate };
+  }
+
   root.ShiftCore = {
     VERSION: VERSION, DAYS: DAYS, CLS: CLS, KINDS: KINDS, COLORS: COLORS, DEFAULT_PARAMS: DEFAULT_PARAMS, ID_RE: ID_RE,
     DEPT_COLORS: DEPT_COLORS, DEFAULT_ORG: DEFAULT_ORG, MARK_LEAD: MARK_LEAD, defaultPosts: defaultPosts, defaultTasks: defaultTasks,
@@ -1575,7 +1643,8 @@
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
     WISH_YES: WISH_YES, WISH_NO: WISH_NO, isWishV: isWishV, wishOnly: wishOnly, wishWeek: wishWeek, wishText: wishText, checkWish: checkWish,
     PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
-    isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId
+    isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId,
+    HQCLS_RE: HQCLS_RE, DEFAULT_HQCLS: DEFAULT_HQCLS, hqClsOf: hqClsOf, hqClsAt: hqClsAt, checkHqCls: checkHqCls, helpOf: helpOf, helpMonth: helpMonth, helpFp: helpFp, helpYen: helpYen
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.ShiftCore;
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
