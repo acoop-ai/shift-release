@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.4.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.4.3）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.4.1';
+  var VERSION = 'shift-core-0.4.3';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -18,7 +18,9 @@
     '#2f855a': '#ecf6ee', '#a8552e': '#fbefe8', '#0e7c86': '#e6f3f4', '#b7650b': '#fdf2df', '#6a4fb6': '#f0edfa', '#77701d': '#f3f2e0', '#b03a74': '#fbecf3', '#566377': '#eef1f5', '#8a6a3a': '#f7f0e4',
     '#3f3f46': '#f2f2f3', '#7b5e57': '#f4efed', '#8b3f8f': '#f6edf6'
   };
-  var MARK_LEAD = 'lead';
+  var MARK_LEAD = 'lead', MARK_LATE = 'late';
+  // 遅番（0.4.2・PO 2026-12-23）: 終わり＝閉店の何分後か（15 分の数・店の設定 lateAfter。既定 30 分後）・翌朝まで空けたい時間（11 時間）
+  var LATE_AFTER = 2, LATE_REST = 44;
   // 部門の既定（並び＝PO 2026-12-17: 事務所・農産・精肉・水産・惣菜・日配・グロッサリー・ベーカリー・レジ。ネットスーパーは店の設定で「使う」にする部門）。
   //   店で足す・名前を替える・使わないにできる。v: 2＝この並びと名前（前の形の店は normOrg が1回だけ寄せる）
   var ORG_V = 2, OFFICE = 'office';
@@ -36,7 +38,7 @@
       { id: 'reg', name: 'レジ', short: '', color: '#3f3f46', off: false, lead: false, from: null, to: null, brk: null },
       { id: 'net', name: 'ネットスーパー', short: 'ネット', color: '#8b3f8f', off: true, lead: false, from: 28, to: null, brk: [48, 56] }
     ],
-    marks: [{ id: 'lead', name: '責任者', off: false }, { id: 'check', name: '点検', off: false }, { id: 'teach', name: '教える人', off: false }]
+    marks: [{ id: 'lead', name: '責任者', off: false }, { id: 'check', name: '点検', off: false }, { id: 'teach', name: '教える人', off: false }, { id: 'late', name: '遅番', off: false }]
   };
   // 持ち場の既定（部門ごと）。レジの部門の reg・sc は前の版の作業の番号のまま（前の版のデータと同じ物を指す）
   var DEFAULT_POSTS = {
@@ -206,15 +208,30 @@
   var GUEST_RE = /^g_[A-Za-z0-9]{1,20}$/;
   function isGuest(b) { return !!(b && b.g); }
   /**
-   * 遅番（事務所の帯で、閉店の 15 分に入っている人＝閉店まで責任を持つ人）。事務所の部門が無い・使わない店は null。
+   * 遅番（閉店の 15 分に入っている人のうち、事務所の帯の人と、遅番の役目の帯の人＝閉店まで責任を持つ人）。事務所の部門が無い・使わない店は null。
    * 返す: [帯]（人の帯と本部応援の帯）
    */
   function lateBars(bars, ctx) {
     var org = ctx.org, od = org && org.depts.filter(function (d) { return d.id === OFFICE; })[0];
     if (!od || od.off) return null;
-    var map = staffMap(ctx.staff), td = taskDept(ctx.tasks), t = ctx.store.close - 1;
-    return (bars || []).filter(function (b) { return barDept(b, map[b.st], td) === OFFICE && onAt(b, t); });
+    var map = staffMap(ctx.staff), td = taskDept(ctx.tasks), t = ctx.store.close - 1, lm = lateMark(org);
+    return (bars || []).filter(function (b) { return onAt(b, t) && (barDept(b, map[b.st], td) === OFFICE || (lm && marksAt(b, t).indexOf(MARK_LATE) >= 0)); });
   }
+  /** 店が遅番の役目を使うか・その人が遅番を担えるか・帯に遅番の役目があるか */
+  function lateMark(org) { return !!org && (org.marks || []).some(function (m) { return m.id === MARK_LATE && !m.off; }); }
+  function canLate(p, org) { return !!p && !p.off && (p.marks || []).indexOf(MARK_LATE) >= 0 && lateMark(org); }
+  function isLate(b, ctx) { return !!b && (b.marks || []).some(function (m) { return m.k === MARK_LATE; }) && lateMark(ctx.org); }
+  /**
+   * 遅番に入れる時間 [始め, 終わり]（入れない曜日は null）。遅番の印の人で、閉店まで届く曜日が1つも無いとき（ふだんの勤務の時間だけが入っている）は、
+   * 入れる曜日なら閉店まで残れると読む。届く曜日があれば、入れてある時間のとおり（届かない曜日は遅番にしない）
+   */
+  function lateAvail(p, d, ctx) {
+    var a = availOf(p, d), c = ctx.store.close; if (!a || a[1] >= c || !canLate(p, ctx.org)) return a;
+    for (var k = 0; k < 7; k++) { var x = availOf(p, k); if (x && x[1] >= c) return a; }
+    return [a[0], c];
+  }
+  /** 遅番の終わり（15 分の数）: 閉店＋店の設定。帯を置ける幅の中 */
+  function lateEnd(ctx) { var a = ctx.store.lateAfter; return Math.min(planWin(ctx)[1], ctx.store.close + (isInt(a) && a >= 0 ? a : LATE_AFTER)); }
   /** 前の版の持ち場・人（dept が無い）を、レジの部門として読む（写しを返す） */
   function upgradeTasks(tasks) { return (tasks || []).map(function (t) { var x = clone(t); if (!x.dept) x.dept = 'reg'; return x; }); }
   function upgradeStaff(staff) { return (staff || []).map(function (p) { var x = clone(p); if (!x.dept) x.dept = 'reg'; if (!Array.isArray(x.marks)) x.marks = []; if (!Array.isArray(x.also)) x.also = []; return x; }); }
@@ -682,12 +699,13 @@
         var p = map[b.st]; if (!p) return;
         (byP[b.st] = byP[b.st] || []).push(b);
         wk[b.st] = (wk[b.st] || 0) + workOf(b);
-        var a = availOf(p, d), wv = wish && wish[d] ? wish[d][b.st] : undefined;
+        var lt = isLate(b, ctx), a = lt ? lateAvail(p, d, ctx) : availOf(p, d), wv = wish && wish[d] ? wish[d][b.st] : undefined;
+        var upTo = function (e) { return lt && e >= ctx.store.close ? Math.max(e, lateEnd(ctx)) : e; };   // 遅番は、閉店まで入れる人なら遅番の終わりまで
         if (wv === 'x') out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '希望で出られない日' });
-        else if (Array.isArray(wv)) { if (b.s < wv[0] || b.e > wv[1]) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '希望の時間（' + hm(wv[0]) + '〜' + hm(wv[1]) + '）の外' }); }
+        else if (Array.isArray(wv)) { if (b.s < wv[0] || b.e > upTo(wv[1])) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '希望の時間（' + hm(wv[0]) + '〜' + hm(wv[1]) + '）の外' }); }
         else if (wv === 'o' && !a) { /* 希望で出られる日（曜日の入れる時間が無い曜日） */ }
         else if (!a) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: DAYS[d] + '曜は入れない日' });
-        else if (b.s < a[0] || b.e > a[1]) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '入れる時間（' + hm(a[0]) + '〜' + hm(a[1]) + '）の外' });
+        else if (b.s < a[0] || b.e > upTo(a[1])) out.push({ d: d, id: b.id, st: b.st, kind: 'avail', msg: '入れる時間（' + hm(a[0]) + '〜' + hm(a[1]) + '）の外' });
         var bad = {};
         b.segs.forEach(function (g) { if (g.t && (p.jobs || []).indexOf(g.t) < 0) bad[g.t] = true; });
         Object.keys(bad).forEach(function (t) { out.push({ d: d, id: b.id, st: b.st, kind: 'job', msg: (tm[t] ? tm[t].name : '（消した持ち場）') + 'はできない持ち場' }); });
@@ -787,6 +805,104 @@
     return out;
   }
 
+  // ================================================================ 遅番の当番（0.4.2・PO 2026-12-23: 回数をそろえる・自分の部門で働いて閉店まで残る）
+  /** 提案で残す帯か（置き直す日の・手で直していない・範囲の中の帯だけが外れる）。o: { only, dept, redo }。redo＝遅番の当番も決め直す（全部の部門の提案） */
+  function staysOf(ctx, o) {
+    var sm = staffMap(ctx.staff), td = taskDept(ctx.tasks);
+    return function (b, sel) { return !sel || !!b.fix || !!b.g || !!(o.only && !o.only[b.st]) || !!(o.dept && barDept(b, sm[b.st], td) !== o.dept) || (!o.redo && isLate(b, ctx)); };
+  }
+  /** その日に遅番に入れるなら [始め, 終わり]・入れないなら null。x: { d, bars, offs, wish }。始まり＝終わりから契約の1日の長さをさかのぼる */
+  function lateWin(p, x, ctx) {
+    if (x.offs && x.offs[p.id]) return null;                                   // 月の表の公休・有休
+    var wv = x.wish ? x.wish[p.id] : undefined, a = lateAvail(p, x.d, ctx);
+    if (wv === 'x') return null;                                               // 希望の ×
+    if (Array.isArray(wv)) a = wv; else if (wv === 'o' && !a) a = [0, 96];
+    if (!a || a[1] < ctx.store.close) return null;                             // 閉店までいられない日
+    if ((x.bars || []).some(function (b) { return b.st === p.id && b.fix; })) return null;   // 手で直した帯がある日は動かさない
+    var e = lateEnd(ctx), s = Math.max(a[0], planWin(ctx)[0], e - lenForWork(contractOf(p, ctx.P).daySlots, ctx.P));
+    return e - s >= Math.max(1, Math.round(ctx.P.minLen * 4)) ? [s, e] : null;
+  }
+  /**
+   * 当番を決める。days: 日付の順の [{ date, week, d, bars, offs, wish, sel, out }]（sel＝決めてよい日・out＝回数に数えない日〈月の外〉。前後の日も渡すと、続かない・契約の日数を正しく見る）
+   * opts は提案と同じ（only・dept・redo）。redo でなければ、もうある遅番はそのままにして、いない日だけ決める。
+   * 返す { by: { 日: 人 }, kept: { 日: [人] }, count: { 人: 回数 }, none: [入れる人がいない日] }。何回呼んでも同じ
+   */
+  function pickLate(days, ctx, opts) {
+    var stays = staysOf(ctx, opts || {}), ps = (ctx.staff || []).filter(function (p) { return canLate(p, ctx.org); });
+    var by = {}, kept = {}, count = {}, none = [], work = {}, idx = {}, at = {}, we = {}, own = [], con = {};
+    ps.forEach(function (p, i) { count[p.id] = 0; we[p.id] = 0; idx[p.id] = i; at[p.id] = {}; con[p.id] = contractOf(p, ctx.P); });
+    function wkOf(x, id) { var k = x.week + '|' + id; return work[k] || (work[k] = { n: 0, w: 0 }); }
+    days.forEach(function (x, i) {
+      idx['@' + x.date] = i; own[i] = {};
+      var st = (x.bars || []).filter(function (b) { return stays(b, x.sel); }), lb = lateBars(st, ctx) || [];
+      if (lb.length) kept[x.date] = lb.map(function (b) { return b.st; });
+      lb.forEach(function (b) { if (has(count, b.st)) { if (!x.out) { count[b.st]++; if (x.d >= 5) we[b.st]++; } at[b.st][i] = true; } });
+      st.forEach(function (b) { var o = own[i][b.st]; if (o === undefined) { wkOf(x, b.st).n++; o = 0; } own[i][b.st] = o + workOf(b); wkOf(x, b.st).w += workOf(b); });   // もう決まっている出勤＝契約から引く
+    });
+    /** 契約の中か（その日にもう帯がある人は、同じ日の時間を替えるだけ＝日数は増えない） */
+    function room(p, x, w) {
+      var i = idx['@' + x.date], o = own[i][p.id], k = wkOf(x, p.id), c = con[p.id], L = w[1] - w[0];
+      return (o !== undefined || k.n < Math.round(c.days)) && k.w - (o || 0) + L - brkSlots(L, ctx.P) <= c.weekSlots;
+    }
+    function fits(p, x) { var w = lateWin(p, x, ctx); return !!w && room(p, x, w); }
+    function cands(x) { return ps.filter(function (p) { return fits(p, x); }); }
+    function near(p, i) { return at[p.id][i - 1] || at[p.id][i + 1] ? 1 : 0; }   // 前の日か次の日も遅番
+    function gap(p, i) { var g = 99; Object.keys(at[p.id]).forEach(function (k) { g = Math.min(g, Math.abs(k - i)); }); return g; }
+    function move(p, x, i, sgn) {
+      var w = lateWin(p, x, ctx), L = w[1] - w[0], k = wkOf(x, p.id), o = own[i][p.id];
+      count[p.id] += sgn; if (x.d >= 5) we[p.id] += sgn;
+      if (sgn > 0) { by[x.date] = p.id; at[p.id][i] = true; } else { delete by[x.date]; delete at[p.id][i]; }
+      if (o === undefined) k.n += sgn;
+      k.w += sgn * (L - brkSlots(L, ctx.P) - (o || 0));
+    }
+    // 選ぶ順: 続かない人 →（土日は、土日の回数が少ない人 →）回数が少ない人 → 前後の遅番から間があいた人 → 名簿の順
+    function evenOf(l, i) {
+      return l.slice().sort(function (a, b) { return near(a, i) - near(b, i) || (days[i].d >= 5 ? we[a.id] - we[b.id] : 0) || count[a.id] - count[b.id] || gap(b, i) - gap(a, i) || idx[a.id] - idx[b.id]; })[0];
+    }
+    var open = days.filter(function (x) { return x.sel && !kept[x.date]; });
+    // 入れる人の少ない日から決める（あとで入れる人がいなくならないように）
+    open.map(function (x) { return { x: x, n: cands(x).length }; }).sort(function (a, b) { return a.n - b.n || (a.x.date < b.x.date ? -1 : 1); }).forEach(function (y) {
+      var i = idx['@' + y.x.date], p = evenOf(cands(y.x), i);
+      if (p) move(p, y.x, i, 1);
+    });
+    // 回数の差が2回以上あれば、多い人の日を少ない人へ移す（続かない日だけ）
+    for (var guard = 0; guard < 200; guard++) {
+      var s = ps.slice().sort(function (a, b) { return count[b.id] - count[a.id] || idx[a.id] - idx[b.id]; }), moved = false;
+      for (var h = 0; h < s.length && !moved; h++) for (var l = s.length - 1; l > h && !moved; l--) {
+        if (count[s[h].id] - count[s[l].id] < 2) break;
+        for (var k = 0; k < open.length && !moved; k++) {
+          var x = open[k], i2 = idx['@' + x.date];
+          if (by[x.date] !== s[h].id || (x.d >= 5 && we[s[l].id] >= we[s[h].id]) || near(s[l], i2) || !fits(s[l], x)) continue;
+          move(s[h], x, i2, -1); move(s[l], x, i2, 1); moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    open.forEach(function (x) { if (!by[x.date]) none.push(x.date); });
+    return { by: by, kept: kept, count: count, none: none };
+  }
+  /**
+   * 遅番の翌日を休みに回す日: 遅番の終わりから翌日の始まりの見込みまで 11 時間より短くなる人（その週のほかの日で契約の日数が取れるときだけ）。
+   * 返す { 日: { 人: 'x' } }＝提案へ希望の × と同じ形で渡す（手で直した帯・希望のある日・続けて遅番の日は動かさない）
+   */
+  function lateRest(days, picked, ctx) {
+    var sm = staffMap(ctx.staff), dm = deptMap(ctx.org), out = {}, e = lateEnd(ctx);
+    function startOf(p, x) {   // 翌日の始まりの見込み（客の波の部門は時刻が決まっていない＝見ない）
+      var k = p.dept || 'reg', a = availOf(p, x.d); if (!a) return null;
+      if (patOn(ctx, k)) return Math.max(a[0], patStart(ctx, k));
+      return patFixed(ctx, k) ? Math.max(a[0], deptSpan(dm[k], ctx.store)[0]) : null;
+    }
+    function canWork(p, x) { var w = x.wish ? x.wish[p.id] : undefined; return x.sel && w !== 'x' && !(x.offs && x.offs[p.id]) && !!(availOf(p, x.d) || w) && !(out[x.date] && out[x.date][p.id]); }
+    days.forEach(function (x, i) {
+      var pid = picked.by[x.date] || (picked.kept[x.date] || [])[0], p = sm[pid], nx = days[i + 1];
+      if (!p || !nx || !canWork(p, nx) || picked.by[nx.date] === pid || (nx.wish && nx.wish[pid]) || (nx.bars || []).some(function (b) { return b.st === pid && b.fix; })) return;
+      var s = startOf(p, nx); if (s === null || 96 - e + s >= LATE_REST) return;
+      var left = days.filter(function (y) { return y.week === nx.week && y !== nx && canWork(p, y); }).length;
+      if (left >= Math.round(contractOf(p, ctx.P).days)) (out[nx.date] = out[nx.date] || {})[pid] = 'x';
+    });
+    return out;
+  }
+
   // ================================================================ 提案（契約どおりに置いて、必要な人数をできるだけ埋める）
   /**
    * 手で直した帯（fix）を残し、ほかを作り直す。人ごとに「契約の日数」まで、1日に1本、契約の長さ（実働＋休憩）で、入れる時間の中に置く。
@@ -794,6 +910,8 @@
    * 人の順: 入れる日の余裕が少ない人から（全員が契約の日数を取れるように）。埋まらない所は残す（足りない＝赤）。
    * idOf(d, k) で帯の番号を作る（画面と試験で決まった番号にする）。
    * opts.only＝{ 人の番号: true }（部門ごとの提案・部門のチーフ）: その人たちだけを置き直す。ほかの人の帯は手で直した帯と同じに残し、人数にも数える。
+   * opts.late＝[7] 人の番号（pickLate で決めた、その日の遅番の人）: 遅番の帯を先に置き、残りの日と人をいつもの置き方で埋める。
+   *   無ければ、もうある遅番の帯は動かさない（部門のチーフの提案）。opts.redo＝前の遅番の帯を外して置き直す
    * 置いたあと: 休憩を人ごとにずらす → レジの台の番号（若い番号から・同じ人は同じ台に続けて）→ 責任者（要る部門・できる人から）。どれも置き直した帯だけを触る。
    */
   function propose(ctx, plan, idOf, opts) {
@@ -803,13 +921,17 @@
     var dOnly = opts && opts.dept ? opts.dept : null;   // 部門の表で提案: その部門の帯だけを置き直す（同じ人のほかの部門の帯は残す・その日は置かない）
     var wish = opts && opts.wish ? opts.wish : null;    // 希望（0.4.0・wishWeek の形）: 'x' の日は置かない・[s, e] の日はその時間の中だけ・'o' は曜日の入れる時間
     var dSel = opts && opts.days ? opts.days : null;    // 置き直す日（[7] 真偽・1か月の提案で月の外と今日より前を外す）。外の日の帯は全部そのまま残し、週の契約に数える
+    var late = opts && opts.late ? opts.late : null;    // 遅番の当番（0.4.2）
+    var stays = staysOf(ctx, { only: only, dept: dOnly, redo: !!(late && opts.redo) }), lateW = [];
     var tasks = (ctx.tasks || []).filter(function (t) { return !t.off; });
     var tids = tasks.map(function (t) { return t.id; });
     var staff = (ctx.staff || []).filter(function (p) { return !only || only[p.id]; }), days = [], need = [], cov = [], used = {}, left = {}, blank = [];
     var minW = Math.max(1, Math.round(P.minLen * 4));
     for (var d = 0; d < 7; d++) {
-      var keepAll = !!dSel && !dSel[d];
-      days[d] = ((plan && plan.days && plan.days[d]) || []).filter(function (b) { return keepAll || b.fix || (only && !only[b.st]) || (dOnly && barDept(b, smP[b.st], tdP) !== dOnly); }).map(function (b) { var c = clone(b); if (!c.fix) c._keep = true; return c; });
+      var sel0 = !dSel || !!dSel[d], bars0 = (plan && plan.days && plan.days[d]) || [], lp0 = late && sel0 ? smP[late[d]] : null;
+      lateW[d] = lp0 ? lateWin(lp0, { d: d, bars: bars0, offs: offs && offs[d], wish: wish && wish[d] }, ctx) : null;
+      // 残す帯。当番の人のその日の帯は、遅番の帯に替わる
+      days[d] = bars0.filter(function (b) { return stays(b, sel0) && !(lateW[d] && b.st === late[d]); }).map(function (b) { var c = clone(b); if (!c.fix) c._keep = true; return c; });
       var nd0 = needDay(ctx, d), rt = regTarget(nd0, ctx), rg = regTask(ctx.tasks);
       need[d] = nd0.by; blank[d] = blankNeed(nd0);
       if (rt && rg) { need[d] = Object.assign({}, nd0.by); need[d][rg.id] = rt; }   // レジは必要＋余分を目ざす（余った人は応援に回す）
@@ -853,6 +975,37 @@
       tasks.forEach(function (t) { if ((t.dept || 'reg') !== k || t.kind === 'reg' || (p.jobs || []).indexOf(t.id) < 0) return; var c = cnt[t.id] || 0; if (c < bn) { bn = c; pickT = t.id; } });
       return pickT;
     }
+    /** 休憩の始まり: 幅の中の、抜けても困らない所（足りなさがいちばん小さい所） */
+    function brkAt(d, k, s, len, bl, bw, mid) {   // mid＝同じくらいなら、帯のまん中に近い所（遅番）
+      var nd2 = need[d][k] || [], cv2 = cov[d][k] || [], e0 = s + len, lo = s + Math.floor((len - bl) * 0.35), hi = s + Math.ceil((len - bl) * 0.65), bb = Math.max(lo, s + 1), bv = Infinity;
+      if (bw) { lo = bw[0]; hi = bw[1]; bb = lo; }
+      for (var q = Math.max(lo, s + 1); q <= Math.min(hi, e0 - bl - 1); q++) {
+        var v = 0; for (var r = q; r < q + bl; r++) v += (nd2[r - t0] || 0) - (cv2[r - t0] || 0);
+        if (mid) v += Math.abs(2 * q + bl - 2 * s - len) * 1e-3;
+        if (v < bv) { bv = v; bb = q; }
+      }
+      return bb;
+    }
+    function addCov(d, bar, t, dk) {
+      for (var tt = bar.s; tt < bar.e; tt++) if (onAt(bar, tt) && tt >= t0 && tt < t1) { if (t && cov[d][t]) cov[d][t][tt - t0]++; if (dk && cov[d][BLANK + dk]) cov[d][BLANK + dk][tt - t0]++; }
+    }
+    // 遅番の帯: 自分の部門の持ち場（いちばん足りない所・型の部門は人の少ない所）で、閉店の後まで。休憩は帯のまん中あたり（部門の昼の休憩には合わせない）
+    if (late) lateW.forEach(function (w, d) {
+      if (!w) return;
+      var p = smP[late[d]], dk = p.dept || 'reg', t = '', bs = -Infinity;
+      if (patOn(ctx, dk)) t = patPost(p, dk, days[d]);
+      else (p.jobs || []).forEach(function (tid) {
+        if (tids.indexOf(tid) < 0 || tdP[tid] !== dk) return;
+        var sc = 0; for (var i = w[0]; i < Math.min(w[1], t1); i++) { var nv = need[d][tid] ? need[d][tid][i - t0] || 0 : 0, x = nv - ((cov[d][tid] || [])[i - t0] || 0); sc += x > 0 ? 10 * x : x - (nv === 0 ? 0.25 : 0); }
+        if (sc > bs + 1e-9) { bs = sc; t = tid; }
+      });
+      var bar = { id: idOf ? idOf(d, seq) : 'p' + d + '_' + seq, st: p.id, s: w[0], e: w[1], b: -1, bl: 0, segs: [{ s: w[0], e: w[1], t: t }], fix: false, marks: [{ s: w[0], e: w[1], k: MARK_LATE }], _late: true };
+      if (!t) bar.d = dk;
+      seq++;
+      var bl = brkSlots(w[1] - w[0], P); if (bl) { bar.b = brkAt(d, t || BLANK + dk, w[0], w[1] - w[0], bl, null, true); bar.bl = bl; }
+      days[d].push(bar); addCov(d, bar, t, dk);
+      if (used[p.id]) { used[p.id][d] = true; left[p.id].days = Math.max(0, left[p.id].days - 1); left[p.id].work = Math.max(0, left[p.id].work - workOf(bar)); }
+    });
     for (var guard = 0; guard < 400; guard++) {
       // いちばん余裕の少ない人（入れる日の数 − 残りの日数）
       var pick = null, slack = Infinity;
@@ -898,19 +1051,10 @@
       if (isB && !post) bar.d = bdk;   // 持ち場は空欄（出勤の時間だけ）・部門だけを持つ
       seq++;
       var bl = brkSlots(best.len, P);
-      if (bl) {   // 休憩は帯のまん中あたりの、抜けても困らない所（足りなさがいちばん小さい所）
-        var nd2 = need[best.d][best.t], cv2 = cov[best.d][best.t];
-        var e0 = best.s + best.len, lo = best.s + Math.floor((best.len - bl) * 0.35), hi = best.s + Math.ceil((best.len - bl) * 0.65), bb = Math.max(lo, best.s + 1), bv = Infinity;
-        var bw0 = brkWin({ s: best.s, e: e0 }, bl, dmP[bdk]);   // 部門の休憩の時間（12:00〜14:00 など）に入るなら、その中で
-        if (bw0) { lo = bw0[0]; hi = bw0[1]; bb = lo; }
-        for (var q = Math.max(lo, best.s + 1); q <= Math.min(hi, e0 - bl - 1); q++) {
-          var v = 0; for (var r = q; r < q + bl; r++) v += (nd2[r - t0] || 0) - (cv2[r - t0] || 0);
-          if (v < bv) { bv = v; bb = q; }
-        }
-        bar.b = bb; bar.bl = bl;
-      }
+      // 休憩は帯のまん中あたり。部門の休憩の時間（12:00〜14:00 など）に入るなら、その中で
+      if (bl) { bar.b = brkAt(best.d, best.t, best.s, best.len, bl, brkWin({ s: best.s, e: best.s + best.len }, bl, dmP[bdk])); bar.bl = bl; }
       days[best.d].push(bar);
-      for (var tt = bar.s; tt < bar.e; tt++) if (onAt(bar, tt) && tt >= t0 && tt < t1) { if (!isB) cov[best.d][best.t][tt - t0]++; else if (post && cov[best.d][post]) cov[best.d][post][tt - t0]++; if (bdk && cov[best.d][BLANK + bdk]) cov[best.d][BLANK + bdk][tt - t0]++; }
+      addCov(best.d, bar, isB ? post : best.t, bdk);
       used[pick.id][best.d] = true;
       left[pick.id].days--; left[pick.id].work -= workOf(bar);
     }
@@ -920,7 +1064,7 @@
       patHelp(days[d2], ctx, d2, free);        // そろって始まる部門: 作る量が下がった後、抜けても足りる人は「手伝い」（休憩の後に決める）
       assignNos(days[d2], ctx, free);          // レジの台の番号
       assignLeads(days[d2], ctx, free);        // 責任者
-      days[d2].forEach(function (b) { delete b._keep; });
+      days[d2].forEach(function (b) { delete b._keep; delete b._late; });
     }
     days.forEach(function (bars) { bars.sort(function (x, y) { return x.s - y.s || (x.st < y.st ? -1 : 1); }); });
     return days;
@@ -1008,7 +1152,7 @@
     });
     for (var pass = 0; pass < 2; pass++) {
       (bars || []).forEach(function (b) {
-        if (b.fix || b._keep || !b.bl) return;
+        if (b.fix || b._keep || b._late || !b.bl) return;   // 遅番の休憩は、置いたときのまま（昼の休憩の時間に寄せない）
         var room = b.e - b.s - b.bl, lo = Math.max(b.s + 1, b.s + Math.floor(room * 0.25)), hi = Math.min(b.e - 1 - b.bl, b.s + Math.ceil(room * 0.75)), mid = b.s + room / 2;
         var dk = dOf(b), w = brkWin(b, b.bl, dm[dk]);
         if (w) { lo = Math.min(lo, w[0]); hi = Math.max(hi, w[1]); }
@@ -1143,6 +1287,59 @@
   function okHours(v, lo, hi) { return typeof v === 'number' && isFinite(v) && v >= lo && v <= hi && Math.abs(v * 4 - Math.round(v * 4)) < 1e-9; }
   /** 部門の番号の一覧 → { 番号: true }（無ければ null＝確かめない） */
   function idSet(list) { if (!list) return null; var m = {}; list.forEach(function (v) { m[v] = true; }); return m; }
+  // ================================================================ 店の形（0.4.3・PO 2026-12-21: POS の見込みを店長・チーフが確かめる）
+  // 見込み＝週の束（HQ が毎週日曜に作る・直近8週の会計から）の店の形: { open, close, reg（登録の台）, fsUnits（フルセルフの台）, sc（サービスカウンター [始め, 終わり] か null） }
+  // 確かめた印＝店の決まり（マスター「店」）の ok: { at, by（役割）, pos（そのときの見込み） }。書くのは窓口の confirmShape だけ
+  var SHAPE_TOL = 1;      // 営業時間: 15 分までの差は同じと見る（最後の会計は閉店の少し後になることがある）
+  var SHAPE_TOL_SC = 4;   // サービスカウンターの時間: 1 時間までの差は同じと見る（会計の無い時間も開けている）
+  /** 束の店の形 → 比べる形（形か範囲が違えば null）。sc: 束の { s, e }・画面と控えの [始め, 終わり]・無ければ null */
+  function shapeOf(st, sc) {
+    if (!st || typeof st !== 'object' || !isInt(st.open) || !isInt(st.close) || st.open < 0 || st.close > 96 || st.close - st.open < 8) return null;
+    if (!isInt(st.reg) || st.reg < 0 || st.reg > 40 || !isInt(st.fsUnits) || st.fsUnits < 0 || st.fsUnits > 40) return null;
+    var c = null;
+    if (sc !== null && sc !== undefined) {
+      c = Array.isArray(sc) ? [sc[0], sc[1]] : [sc.s, sc.e];
+      if (!isInt(c[0]) || !isInt(c[1]) || c[0] < 0 || c[1] > 96 || c[1] <= c[0]) return null;
+    }
+    return { open: st.open, close: st.close, reg: st.reg, fsUnits: st.fsUnits, sc: c };
+  }
+  /** 2つの店の形の違い（hours・reg・fsUnits・sc の一覧） */
+  function shapeDiff(a, b) {
+    var out = [];
+    if (Math.abs(a.open - b.open) > SHAPE_TOL || Math.abs(a.close - b.close) > SHAPE_TOL) out.push('hours');
+    if (a.reg !== b.reg) out.push('reg');
+    if (a.fsUnits !== b.fsUnits) out.push('fsUnits');
+    if (!a.sc !== !b.sc || (a.sc && b.sc && (Math.abs(a.sc[0] - b.sc[0]) > SHAPE_TOL_SC || Math.abs(a.sc[1] - b.sc[1]) > SHAPE_TOL_SC))) out.push('sc');
+    return out;
+  }
+  /** 必要な人数の表でサービスカウンターを開けている時間 [いちばん早い始め, いちばん遅い終わり]（行が無ければ null） */
+  function scOfRules(rules) {
+    var s = null, e = null;
+    (rules || []).forEach(function (r) {
+      if (r.task !== 'sc' || !(r.n > 0) || !(r.days || []).some(Boolean)) return;
+      s = s === null ? r.s : Math.min(s, r.s); e = e === null ? r.e : Math.max(e, r.e);
+    });
+    return s === null ? null : [s, e];
+  }
+  /**
+   * 店の形の状態。st＝マスター「店」・rules＝必要な人数・sh＝POS の見込み（shapeOf の戻り）。
+   * 返す: { state: 'none'（見込みなし）| 'wait'（まだ）| 'ok'（確かめた）| 'changed'（確かめた後に見込みが変わった）, diff（いまの設定と違う所）, moved（確かめたときの見込みから変わった所）, ok }
+   */
+  function shapeState(st, rules, sh) {
+    var ok = (st && st.ok) || null;
+    if (!sh) return { state: ok ? 'ok' : 'none', diff: [], moved: [], ok: ok };
+    var diff = shapeDiff({ open: st.open, close: st.close, reg: st.reg, fsUnits: st.fsUnits, sc: scOfRules(rules) }, sh);
+    // 変わった先が、いまの設定ともう同じなら知らせない（店が先に直している）。登録の台が設定より 1 台少ないだけのときも知らせない（めったに開けない台は、週で見えたり見えなかったりする）
+    var moved = ok ? shapeDiff(ok.pos, sh).filter(function (k) { return diff.indexOf(k) >= 0 && !(k === 'reg' && sh.reg === st.reg - 1); }) : [];
+    return { state: !ok ? 'wait' : moved.length ? 'changed' : 'ok', diff: diff, moved: moved, ok: ok };
+  }
+  /** 確かめた印の形を確かめる（違えば null） */
+  function shapeOkOf(x) {
+    if (!x || typeof x !== 'object' || typeof x.at !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(x.at) || typeof x.by !== 'string' || !/^[a-z]{1,10}$/.test(x.by) || !x.pos) return null;
+    var p = shapeOf(x.pos, x.pos.sc);
+    return p ? { at: x.at, by: x.by, pos: p } : null;
+  }
+
   /**
    * kind: org・store・tasks・staff・rules・params・wages。返す: { ok, msg, data（知っている欄だけの写し）}
    * ref: { tasks, depts（部門の番号の一覧）, marks（役目の番号の一覧）, prevIds（前の持ち場・人の番号）, prevDepts, prevMarks }
@@ -1179,6 +1376,7 @@
         var mn = cleanText(x.name, 10); if (!mn) return bad('役目の名前は 1〜10 字');
         mIds[x.id] = true; mOut.push({ id: x.id, name: mn, off: !!x.off });
       }
+      if (!has(mIds, MARK_LATE) && mOut.length < 10) { mIds[MARK_LATE] = true; mOut.push(clone(DEFAULT_ORG.marks.filter(function (m) { return m.id === MARK_LATE; })[0])); }   // 0.4.1 までの店・画面（遅番の役目が無い）
       if (ref.prevMarks) for (i = 0; i < ref.prevMarks.length; i++) if (!has(mIds, ref.prevMarks[i])) return bad('一度入れた役目は消せません（「使う」を外してください）');
       if (data.v !== undefined && data.v !== null && data.v !== ORG_V) return bad('部門と役目の形の版が違います');
       var oOut = { depts: dOut, marks: mOut }; if (data.v === ORG_V) oOut.v = ORG_V;
@@ -1192,7 +1390,10 @@
       var posts = Array.isArray(data.posts) ? data.posts : [];
       if (posts.length > 10) return bad('持ち場は 10 まで');
       var po = []; for (i = 0; i < posts.length; i++) { x = cleanText(posts[i], 30); if (x === null) return bad('持ち場の名前は 30 字まで'); if (x) po.push(x); }
-      return { ok: true, data: { open: data.open, close: data.close, reg: data.reg, fsUnits: data.fsUnits, posts: po } };
+      var so = { open: data.open, close: data.close, reg: data.reg, fsUnits: data.fsUnits, posts: po };
+      if (data.lateAfter !== undefined && data.lateAfter !== null) { if (!isInt(data.lateAfter) || data.lateAfter < 0 || data.lateAfter > 4) return bad('遅番の終わりが違います（閉店ちょうど〜60 分後・15 分きざみ）'); so.lateAfter = data.lateAfter; }
+      var sok = shapeOkOf(data.ok); if (sok) so.ok = sok;   // 店の形を確かめた印（0.4.3・書くのは窓口の confirmShape だけ）
+      return { ok: true, data: so };
     }
     if (kind === 'tasks') {
       if (!Array.isArray(data) || !data.length || data.length > 150) return bad('持ち場は 1〜150');
@@ -1630,6 +1831,7 @@
     VERSION: VERSION, DAYS: DAYS, CLS: CLS, KINDS: KINDS, COLORS: COLORS, DEFAULT_PARAMS: DEFAULT_PARAMS, ID_RE: ID_RE,
     DEPT_COLORS: DEPT_COLORS, DEFAULT_ORG: DEFAULT_ORG, MARK_LEAD: MARK_LEAD, defaultPosts: defaultPosts, defaultTasks: defaultTasks,
     ORG_V: ORG_V, OFFICE: OFFICE, migrateOrg: migrateOrg, barDept: barDept, deptsOf: deptsOf, GUEST_RE: GUEST_RE, isGuest: isGuest, lateBars: lateBars, clsVal: clsVal,
+    MARK_LATE: MARK_LATE, LATE_AFTER: LATE_AFTER, lateMark: lateMark, canLate: canLate, isLate: isLate, lateEnd: lateEnd, lateAvail: lateAvail, lateWin: lateWin, pickLate: pickLate, lateRest: lateRest,
     deptSpan: deptSpan, dayRange: dayRange, brkWin: brkWin, goneGaps: goneGaps, BLANK: BLANK, slotDept: slotDept, blankNeed: blankNeed,
     normOrg: normOrg, upgradeTasks: upgradeTasks, upgradeStaff: upgradeStaff, deptMap: deptMap, taskDept: taskDept, stationsOf: stationsOf, postLabel: postLabel,
     segAt: segAt, marksAt: marksAt, clipMarks: clipMarks, setMark: setMark, assignNos: assignNos, assignLeads: assignLeads, leadGaps: leadGaps, mergeSegs: mergeSegs,
@@ -1641,6 +1843,7 @@
     makeBar: makeBar, moveBar: moveBar, setRange: setRange, paint: paint, moveBreak: moveBreak,
     coverDay: coverDay, spreadBreaks: spreadBreaks, diffDay: diffDay, staffMap: staffMap, summarize: summarize, availOf: availOf, warnings: warnings, propose: propose,
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
+    shapeOf: shapeOf, shapeDiff: shapeDiff, shapeState: shapeState, scOfRules: scOfRules,
     WISH_YES: WISH_YES, WISH_NO: WISH_NO, isWishV: isWishV, wishOnly: wishOnly, wishWeek: wishWeek, wishText: wishText, checkWish: checkWish,
     PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
     isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId,

@@ -313,6 +313,7 @@ table.mt tr.offrow .nmi{color:var(--muted);text-decoration:line-through;}
 .card h3{margin:2px 0 8px;}
 .card .r{display:flex;align-items:center;gap:8px;margin:6px 0;flex-wrap:wrap;}
 .card .r > span{min-width:9em;color:#334155;font-size:14px;}
+.card .r select{border:1px solid var(--line);border-radius:6px;padding:4px 6px;background:#fff;}
 .card input{border:1px solid var(--line);border-radius:6px;padding:4px 6px;}
 .card input.num{width:5em;text-align:right;}
 .card .note{font-size:12.5px;color:var(--muted);}
@@ -756,6 +757,20 @@ tr.patrow td{color:var(--muted);}
 .patnote{font-size:12px;color:#1F5E8C;font-weight:700;}
 .patlink{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 8px;font-size:14px;}
 #card-org{grid-column:1/-1;justify-self:start;max-width:100%;min-width:0;}
+/* 0.4.3 店の形: いまの設定と POS の見込みを並べる。違う行だけ色・印・釦 */
+#card-store{grid-column:1/-1;justify-self:start;max-width:100%;min-width:0;outline:none;}
+#card-store h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.shst{font-size:14px;font-weight:700;border-radius:8px;padding:2px 10px;}
+.shst.wait,.shst.changed{background:#fff4d6;color:#7a4b00;border:1px solid #e0b34d;}
+.shst.ok{background:#e8f3ec;color:#1b5e3a;border:1px solid #a9cfb8;}
+table.mt.shape{min-width:0;}
+table.mt.shape td,table.mt.shape th{padding:6px 12px;text-align:left;}
+table.mt.shape tr.shdiff td,table.mt.shape tr.shdiff th{background:#fff9e8;}
+table.mt.shape tr.shdiff td:nth-child(3){font-weight:700;}
+.shto{margin-left:6px;font-weight:400;font-size:12.5px;color:var(--muted);}
+.shmk{color:var(--muted);font-size:14px;}
+.shmk:empty{display:none;}
+nav.side .tree a .todo{margin-left:auto;font-size:11.5px;font-weight:700;color:#7a4b00;background:#fff4d6;border:1px solid #e0b34d;border-radius:8px;padding:0 6px;white-space:nowrap;}
 /* 0.2.5 利用ガイドの図: 生鮮の提案の考え方（必要は午前に集中・全員が契約の時間に始める） */
 .gbody figure.patfig{padding:10px 12px;background:#fff;max-width:640px;}
 .gbody .pf-ax{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:2px;}
