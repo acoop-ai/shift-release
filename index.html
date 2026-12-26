@@ -12,8 +12,8 @@
 <link rel="manifest" href="home/manifest.webmanifest?v=2b7b9652">
 <meta name="apple-mobile-web-app-title" content="ヒトトキ">
 <!-- /home-icon -->
-<link rel="stylesheet" href="mitsubachi.css?v=0.4.3">
-<link rel="stylesheet" href="styles.css?v=0.4.3">
+<link rel="stylesheet" href="mitsubachi.css?v=0.4.4">
+<link rel="stylesheet" href="styles.css?v=0.4.4">
 </head>
 <body>
 <header class="top" id="top">
@@ -119,6 +119,7 @@
           <label class="fld"><span>人</span><select id="monWho" aria-label="人"></select></label>
           <button type="button" class="btn sm pri" id="monProp" hidden title="今日からその月の終わりまでを、希望・月の表の休み・契約で置き直します（手で直した帯はそのまま）">希望から1か月を提案</button>
           <span class="mpst" id="monPropSt" aria-live="polite"></span>
+          <button type="button" class="btn sm" id="monUndo" hidden title="1か月の提案の前の帯に戻します（提案の後に直した日は、そのまま）">↶ 提案を元に戻す</button>
           <button type="button" class="btn sm" id="monImpBtn" hidden>Excel の月の表を取り込む</button>
           <button type="button" class="info" id="monLead" aria-label="月の表の使い方（押すと開く）" aria-expanded="false" hidden>ⓘ</button>
         </div>
@@ -222,7 +223,7 @@
 <script src="vendor/search-words.js"></script>
 <script src="shift_core.js"></script>
 <script src="login.js"></script>
-<script src="mitsubachi.js?v=0.4.3"></script>
+<script src="mitsubachi.js?v=0.4.4"></script>
 <script src="app.js"></script>
 </body>
 </html>

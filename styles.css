@@ -27,9 +27,11 @@ header.top{position:fixed;top:0;left:0;right:0;height:var(--hh);display:flex;ali
 .name{font-weight:800;font-size:20px;white-space:nowrap;display:flex;align-items:center;gap:8px;margin-left:4px;}
 .name .fam{font-size:.8em;color:#334155;margin-right:-6px;}
 .name .mark{width:22px;height:22px;border-radius:5px;background:url("favicon.svg") center/cover;}
-.hs{position:relative;margin-left:8px;}
+.hs{position:relative;margin-left:8px;flex:0 1000 auto;min-width:96px;}
+header.top .hb,.navs,.name{flex:none;}   /* 狭い窓で縮む順＝探す欄 → 保存の字（右上の利用ガイドは切れない） */
 .hsearch{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:9px;padding:0 8px;background:#fff;}
-.hsearch input{border:0;outline:0;padding:6px 2px;width:200px;background:transparent;}
+.hsearch input{border:0;outline:0;padding:6px 2px;width:200px;min-width:0;background:transparent;}
+.hsearch svg{flex:none;}
 .hsearch:focus-within{outline:2px solid #93c5fd;border-color:#3b82f6;}
 .sres{position:absolute;top:calc(100% + 4px);left:0;width:340px;max-width:calc(100vw - 24px);max-height:60vh;overflow:auto;background:#fff;border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.16);z-index:80;padding:4px;}
 .sres button{display:block;width:100%;text-align:left;border:0;background:#fff;border-radius:7px;padding:7px 9px;cursor:pointer;color:var(--fg);}
@@ -37,7 +39,7 @@ header.top{position:fixed;top:0;left:0;right:0;height:var(--hh);display:flex;ali
 .sres button.on,.sres button:hover{background:var(--accentBg);}
 .sres .none{padding:8px 10px;font-size:13.5px;color:var(--muted);}
 .hright{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0;}
-.savest{font-size:13px;color:var(--muted);white-space:nowrap;}
+.savest{font-size:13px;color:var(--muted);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .savest.busy{color:#334155;} .savest.ng{color:var(--short);font-weight:700;} .savest.ok{color:#166534;}
 .savest.busy,.savest.ok,.savest.ng{padding:2px 10px;border-radius:12px;border:1px solid transparent;}
 .savest.busy{background:#fef3c7;border-color:#f59e0b;} .savest.ok{background:#dcfce7;border-color:#22c55e;} .savest.ng{background:#fee2e2;border-color:#ef4444;}
@@ -392,7 +394,11 @@ dialog.guide::backdrop{background:rgba(15,23,42,.45);}
 /* ---------- 狭い画面（スマホ 〜760） ---------- */
 @media (max-width: 1100px){
   .who{display:none;}
+  #back .long{display:none;}
   .hsearch input{width:140px;}
+}
+@media (max-width: 900px){
+  .name .fam,#back .mid,#toTop .mid{display:none;}
 }
 @media (max-width: 760px){
   :root{--hh:48px;--lcW:128px;}
@@ -400,8 +406,8 @@ dialog.guide::backdrop{background:rgba(15,23,42,.45);}
   .hb{padding:6px 8px;}
   .hb .mid{display:none;}
   .hb.menu{display:inline-block;}
-  .name{font-size:16px;margin-left:0;}
-  .name .fam{display:none;}
+  header.top .name{display:block;flex:0 1000 auto;min-width:3.4em;overflow:hidden;text-overflow:ellipsis;font-size:16px;margin-left:0;}   /* スマホは、名前が先に縮む（保存の字と利用ガイドを残す） */
+  header.top:has(#toGuide:not([hidden])) .name{min-width:0;}
   .name .mark{display:none;}
   .hs{display:none;}
   .savest{font-size:12px;}
@@ -647,7 +653,9 @@ table.mtab td.lt.bad{background:var(--shortBg);color:var(--short);font-weight:70
 table.mtab tr.pg th .pgl{position:sticky;left:12px;}
 table.mtab tr.mdet .mdp{position:sticky;left:10px;box-sizing:border-box;max-width:calc(var(--wrapW, 100%) - 22px);}
 /* 0.2.4 月の表の字（出勤・公休・有休）: 週の表の札・月のます・直す釦 */
-td.lane .pof{position:absolute;left:4px;top:3px;z-index:1;pointer-events:none;font-size:12px;font-weight:700;color:#334155;background:#f1f5f9;border:1px solid #94a3b8;border-radius:5px;padding:0 6px;line-height:18px;}
+.pn.tg{gap:4px;}   /* 札のある行。時刻の札か ! があるときは、区分の字を出さない（名前を残す・区分は指すと出る） */
+.pn .pof{flex:none;font-size:12px;font-weight:700;color:#334155;background:#f1f5f9;border:1px solid #94a3b8;border-radius:5px;padding:0 4px;line-height:17px;white-space:nowrap;}
+.pn .pof ~ .cl{flex:0 1000 auto;min-width:0;overflow:hidden;}
 table.mtab td.pof .mc{background:#f1f5f9;}
 table.mtab td.pof .mc i{font-weight:700;color:#334155;font-size:13px;}
 table.mtab td.pde .mc{outline:1px dashed #64748b;outline-offset:-4px;}
@@ -672,8 +680,8 @@ table.mtab td.wn .mc b{font-size:14px;color:#9f1239;}
 table.mtab td.wsk .mc{background:repeating-linear-gradient(45deg,#fff 0 5px,#eef2f7 5px 10px);}
 .wed .wtm{display:inline-flex;align-items:center;gap:4px;margin-left:4px;}
 .wed .wtm select{min-height:30px;border:1px solid var(--line);border-radius:6px;padding:2px 4px;background:#fff;font:inherit;}
-td.lane .pof.wsh{background:#eef6ff;border-color:#7aa7d6;color:#0b3d75;}
-td.lane .pof.wsh.no{background:#fff5f5;border-color:#e3a3b2;color:#9f1239;}
+.pn .pof.wsh{background:#eef6ff;border-color:#7aa7d6;color:#0b3d75;}
+.pn .pof.wsh.no{background:#fff5f5;border-color:#e3a3b2;color:#9f1239;}
 table.mcal .pvx.wsh{color:#0b3d75;font-weight:700;}
 table.mcal .pvx.wsh.no{color:#9f1239;}
 /* 0.2.4 Excel の月の表の取り込み */
