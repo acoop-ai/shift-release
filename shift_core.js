@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.4.3）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.5.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.4.3';
+  var VERSION = 'shift-core-0.5.0';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -492,7 +492,7 @@
   function patHelp(bars, ctx, d, free) {
     var td = taskDept(ctx.tasks), sm = staffMap(ctx.staff), R = dayRange(ctx), t0 = R.t0, n = R.n;
     Object.keys(ctx.pat || {}).forEach(function (k) {
-      if (!patOn(ctx, k)) return;
+      if (!patOn(ctx, k) || dutyOn(ctx, k)) return;   // ポジションの部門は、始めから終わりまで1つ（0.5.0）
       var nd = patNeed(ctx, k, d), ed = patEdges(ctx, k); if (!nd) return;
       var mine = bars.filter(function (b) { return !b.g && barDept(b, sm[b.st], td) === k; });
       var fr = mine.filter(free).sort(function (x, y) { return x.e - y.e || y.s - x.s || (x.st < y.st ? 1 : -1); });
@@ -514,6 +514,201 @@
       });
     });
   }
+
+  // ================================================================ ポジション（0.5.0・PO 2026-12-30「今回のルールを今のシフトシステムの惣菜にも反映します」）
+  // 1日に各ポジション1人・始めから終わりまで1つ。ポジション＝その部門の作業を1つか、いくつかまとめた物（焼き物とスチームを1つに・揚物と天ぷらを1つに など、店ごと）。
+  //   担当: 人の並び（ring）の上で、ポジションの字が半月ごとに右へ1つずつずれる。前半（1〜15日）＝前の月の後半と同じ・後半＝前半を右へ1つ。
+  //   置き方: 担当の人が自分の所へ → 担当の無い人（フリー）が空いた所へ（同じ所が続かない・回数がかたよらない）→ 余った人は F（全部の手伝い）→ 余ったポジションは「空き」（応援が入る所）。
+  //   持ち方: マスター 'duty'＝部門ごとの行 { id, dept, on, pos: [{ id, name, c（1字）, ts: [作業] }], ring: [人], homes: { 'YYYY-MM': { a: { 人: ポジション }, b: { … } } } }。
+  //   行が無い・on でない部門は、前の版と同じ（1字も変わらない）。
+  var DUTY_MAX = 8, DUTY_F = 'F', DUTY_KEEP = 12;
+  // 始めるときのたたき台（惣菜＝スチームと焼き物はまとめる）。ほかの部門は、作業を1つずつ
+  var DUTY_DRAFT = { sozai: [['弁当', '弁', ['sz_ben'], true], ['寿司', '寿', ['sz_sushi']], ['天ぷら', '天', ['sz_ten'], true], ['スチーム・焼き物', 'ス', ['sz_stm', 'sz_yaki']], ['揚物', 'あ', ['sz_fry']]] };
+  /** ほかのポジションと重ならない1字（名前の字から・無ければ数字） */
+  function dutyMark(name, used) {
+    var l = String(name || '').replace(/\s/g, '').split('').concat(['1', '2', '3', '4', '5', '6', '7', '8', '9']);
+    for (var i = 0; i < l.length; i++) if (l[i] !== DUTY_F && used.indexOf(l[i]) < 0) return l[i];
+    return '?';
+  }
+  /** 部門 k で始めるときの行（店の作業から。店に無い作業・休ませた作業は入れない）。作れなければ null */
+  function dutyDraft(k, tasks) {
+    var act = (tasks || []).filter(function (t) { return !t.off && t.kind === 'other' && (t.dept || 'reg') === k; }), ids = {}, pos = [], used = [];
+    act.forEach(function (t) { ids[t.id] = t; });
+    (DUTY_DRAFT[k] || []).forEach(function (x) { var ts = x[2].filter(function (i) { return has(ids, i); }); if (ts.length) { pos.push(x[3] ? { id: 'd_' + ts[0], name: x[0], c: x[1], ts: ts, aid: true } : { id: 'd_' + ts[0], name: x[0], c: x[1], ts: ts }); used.push(x[1]); } });
+    if (!pos.length) act.slice(0, DUTY_MAX).forEach(function (t) { var c = dutyMark(t.name, used); used.push(c); pos.push({ id: ('d_' + t.id).slice(0, 24), name: t.name.slice(0, 12), c: c, ts: [t.id] }); });
+    return pos.length ? { id: k, dept: k, on: true, pos: pos, ring: [], homes: {} } : null;
+  }
+  /** 始めた部門の行だけ（部門 → 行）。店に無い作業・休ませた作業は落とし、作業の無くなったポジションは出さない */
+  function dutyOf(rows, ctx) {
+    var out = {}, tm = {}, dm = deptMap(ctx.org);
+    (ctx.tasks || []).forEach(function (t) { if (!t.off) tm[t.id] = t; });
+    (rows || []).forEach(function (r) {
+      if (!r || !r.on || r.dept === 'reg' || !has(dm, r.dept) || dm[r.dept].off) return;
+      var pos = r.pos.map(function (x) { return { id: x.id, name: x.name, c: x.c, aid: x.aid === true, ts: x.ts.filter(function (t) { return has(tm, t) && (tm[t].dept || 'reg') === r.dept; }) }; }).filter(function (x) { return x.ts.length; });
+      if (pos.length) out[r.dept] = { dept: r.dept, pos: pos, ring: r.ring || [], homes: r.homes || {} };
+    });
+    return out;
+  }
+  function dutyOn(ctx, k) { return !!(k && ctx.duty && has(ctx.duty, k)); }
+  /** その人がそのポジションをできるか（まとめた作業の全部ができる） */
+  function dutyCan(p, x) { return !!p && !!x && x.ts.every(function (t) { return (p.jobs || []).indexOf(t) >= 0; }); }
+  /** 担当の表の人の並び（店の並び → まだ入っていない人を後ろに）。やめた人・ほかの部門の人は出さない */
+  function dutyRing(ctx, k) {
+    var in0 = {}, out = [], r = (ctx.duty && ctx.duty[k]) || { ring: [] };
+    (ctx.staff || []).forEach(function (p) { if (!p.off && (p.dept || 'reg') === k) in0[p.id] = true; });
+    r.ring.forEach(function (id) { if (in0[id]) { out.push(id); delete in0[id]; } });
+    (ctx.staff || []).forEach(function (p) { if (in0[p.id]) out.push(p.id); });
+    return out;
+  }
+  /** 担当を、人の並びの右へ1つ（右の端の人の次は左の端）。k が負なら左へ */
+  function dutyShift(home, ring, k) {
+    var out = {}, n = ring.length, m = k === undefined ? 1 : k;
+    if (!n) return out;
+    ring.forEach(function (id, i) { if (has(home, id)) out[ring[(((i + m) % n) + n) % n]] = home[id]; });
+    return out;
+  }
+  /**
+   * その月の担当 { a: 前半 { 人: ポジション }, b: 後半, own: その月に店が決めたか }。決めてある月より前・1回も決めていない部門は null。
+   * 決めていない月は、いちばん近い前の月から送る（前半＝前の月の後半・後半＝右へ1つ）
+   */
+  function dutyHome(ctx, k, month) {
+    var r = ctx.duty && ctx.duty[k]; if (!r) return null;
+    var base = Object.keys(r.homes).filter(function (m) { return m <= month; }).sort().pop(); if (!base) return null;
+    var ring = dutyRing(ctx, k), inR = {}, ps = {};
+    ring.forEach(function (id) { inR[id] = true; }); r.pos.forEach(function (x) { ps[x.id] = true; });
+    var cl = function (h) { var o = {}; Object.keys(h || {}).forEach(function (id) { if (inR[id] && ps[h[id]]) o[id] = h[id]; }); return o; };
+    var a = cl(r.homes[base].a), b = cl(r.homes[base].b), m = base;
+    for (var g = 0; m < month && g < 240; g++) { m = addMonths(m, 1); a = b; b = dutyShift(a, ring); }
+    return { a: a, b: b, own: base === month };
+  }
+  function dutyHalf(date) { return +String(date).slice(8, 10) <= 15 ? 'a' : 'b'; }
+  /** 帯のポジション: { id, c, name }・作業の無い帯は F（月の表から置いたまま＝null）・ポジションに入っていない作業は id ''。いちばん長い作業で決める */
+  function dutyAt(b, ctx, k) {
+    var r = ctx.duty && ctx.duty[k]; if (!r || !b || !b.segs || !b.segs.length) return null;
+    var len = {}, best = null;
+    b.segs.forEach(function (g) { len[g.t] = (len[g.t] || 0) + g.e - g.s; });
+    Object.keys(len).forEach(function (t) { if (best === null || len[t] > len[best]) best = t; });
+    if (best === '') return isPlanBar(b) ? null : { id: DUTY_F, c: DUTY_F, name: '全部の手伝い' };
+    for (var i = 0; i < r.pos.length; i++) if (r.pos[i].ts.indexOf(best) >= 0) return { id: r.pos[i].id, c: r.pos[i].c, name: r.pos[i].name };
+    var t0 = (ctx.tasks || []).filter(function (t) { return t.id === best; })[0];
+    return { id: '', c: t0 ? t0.name.charAt(0) : '?', name: t0 ? t0.name : '?' };
+  }
+  /** その日の空いたポジション（人が1人もいない日は []）。本部応援が入っていれば埋まったと数える */
+  function dutyOpen(bars, ctx, k) {
+    var r = ctx.duty && ctx.duty[k]; if (!r) return [];
+    var td = taskDept(ctx.tasks), sm = staffMap(ctx.staff), got = {}, n = 0, plain = 0;
+    (bars || []).forEach(function (b) { if (barDept(b, sm[b.st], td) !== k) return; n++; var x = dutyAt(b, ctx, k); if (!x) plain++; else got[x.id] = true; });
+    return n > plain ? r.pos.filter(function (x) { return !got[x.id]; }) : [];
+  }
+  /** 帯に、始めから終わりまで1つのポジションを付ける（x が無ければ F＝作業は空欄） */
+  function dutySet(b, x, k) {
+    b.segs = [{ s: b.s, e: b.e, t: x ? x.ts[0] : '' }];
+    if (x) delete b.d; else b.d = k;
+    return b;
+  }
+  /**
+   * 部門 k の帯にポジションを付ける。days: 日付の順の [{ date, bars }]（前後の日も渡すと、続かない・回数がそろう）・isFree(帯, i)＝付け直してよい帯か。
+   * 日ごとに「埋まる数 → 担当の人が自分の所にいる数」がいちばん多い組だけを残し、その中でフリーの人を回す。何回呼んでも同じ。
+   * bars の中の帯を書き替える。返す { set: 付けた帯の数, open: [空いた日], away: [担当の人が自分の所にいない日] }
+   */
+  function dutyFill(days, ctx, k, isFree) {
+    var r = ctx.duty && ctx.duty[k], out = { set: 0, open: [], away: [] }; if (!r) return out;
+    var P0 = r.pos, np = P0.length, F0 = np, sm = staffMap(ctx.staff), td = taskDept(ctx.tasks), homes = {}, full = 1 << np;
+    var idx = {}; P0.forEach(function (x, j) { idx[x.id] = j; });
+    // 埋める値打ち: 応援に任せるポジション（aid）が1つでもあれば、そうでない所を先に埋める＝人の足りない日は、応援に任せる所が空く（PO 2026-12-30）
+    var someAid = P0.some(function (x) { return x.aid; }), gain = P0.map(function (x) { return 1e6 + (someAid && !x.aid ? 2e4 : 0); });
+    // 日ごと: 付ける人（帯の束）・もう決まっている人のポジション
+    var D = days.map(function (x, i) {
+      var m = x.date.slice(0, 7), hf = dutyHalf(x.date), hm0 = has(homes, m) ? homes[m] : (homes[m] = dutyHome(ctx, k, m)), hs = hm0 ? hm0[hf] : {};
+      var o = { date: x.date, key: m + hf, ps: [], at: {}, bars: {}, busy: 0 };
+      (x.bars || []).forEach(function (b) {
+        if (barDept(b, sm[b.st], td) !== k) return;
+        if (!b.g && isFree(b, i)) { if (!o.bars[b.st]) { o.bars[b.st] = []; o.ps.push(b.st); } o.bars[b.st].push(b); return; }
+        var z = dutyAt(b, ctx, k); if (!z) return;
+        var j = z.id === DUTY_F ? F0 : has(idx, z.id) ? idx[z.id] : -1;
+        if (j >= 0 && j < np) o.busy |= 1 << j;
+        if (!b.g && j >= 0) o.at[b.st] = j;
+      });
+      o.ps = o.ps.filter(function (id) { return !has(o.at, id); }).sort();
+      o.can = o.ps.map(function (id) { var c = 0; P0.forEach(function (z, j) { if (dutyCan(sm[id], z)) c |= 1 << j; }); return c; });
+      o.home = o.ps.map(function (id, q) { var j = has(hs, id) && has(idx, hs[id]) ? idx[hs[id]] : -1; return j >= 0 && (o.can[q] >> j & 1) ? j : -1; });
+      return o;
+    });
+    if (!D.some(function (o) { return o.ps.length; })) return out;
+    var seq = {}, cnt = {};   // 人 → 出る日の並び・人×半月 → ポジションごとの回数
+    D.forEach(function (o, i) { Object.keys(o.at).concat(o.ps).forEach(function (id) { (seq[id] || (seq[id] = [])).push(i); }); });
+    var where = {}; Object.keys(seq).forEach(function (id) { where[id] = {}; seq[id].forEach(function (i, q) { where[id][i] = q; }); });
+    function cOf(id, key) { var c = cnt[id + '|' + key]; if (!c) { c = cnt[id + '|' + key] = []; for (var j = 0; j <= np; j++) c.push(0); } return c; }
+    D.forEach(function (o) { Object.keys(o.at).forEach(function (id) { cOf(id, o.key)[o.at[id]]++; }); });
+    function near(id, i, step) { var q = where[id][i] + step, l = seq[id]; if (q < 0 || q >= l.length) return -1; var v = D[l[q]].at[id]; return v === undefined ? -1 : v; }
+    /** 1日を決める: 人ごと・埋めたポジションの組ごとに、いちばん安い置き方（DP）。埋まる数 ≫ 応援に任せない所 ≫ 担当 ≫ 続き・かたより */
+    function solve(o, i) {
+      var n = o.ps.length, cur = [], from = [], a, j, q, mask;
+      for (mask = 0; mask < full; mask++) cur.push(Infinity); cur[0] = 0;
+      for (q = 0; q < n; q++) {
+        var id = o.ps[q], c = cOf(id, o.key), pv = near(id, i, -1), nx = near(id, i, 1), hj = o.home[q], cost = [], nxt = [], fr = [];
+        for (j = 0; j <= np; j++) {
+          a = j === hj ? 0 : 1.6 * c[j] + (pv === j ? 1.2 : 0) + (nx === j ? 1.2 : 0);
+          if (hj >= 0 && j !== hj) a += 1e3;
+          if (j < np) a = (o.can[q] >> j & 1) && !(o.busy >> j & 1) ? a - gain[j] : Infinity;
+          cost.push(a);
+        }
+        for (mask = 0; mask < full; mask++) { nxt.push(Infinity); fr.push(-1); }
+        for (mask = 0; mask < full; mask++) {
+          if (cur[mask] === Infinity) continue;
+          for (j = 0; j <= np; j++) {
+            if (cost[j] === Infinity || (j < np && (mask >> j & 1))) continue;
+            var m2 = j < np ? mask | 1 << j : mask, v = cur[mask] + cost[j];
+            if (v < nxt[m2] - 1e-9) { nxt[m2] = v; fr[m2] = j; }
+          }
+        }
+        cur = nxt; from.push(fr);
+      }
+      var best = 0; for (mask = 1; mask < full; mask++) if (cur[mask] < cur[best] - 1e-9) best = mask;
+      var res = []; for (q = n - 1, mask = best; q >= 0; q--) { j = from[q][mask]; res[q] = j; if (j < np) mask &= ~(1 << j); }
+      return res;
+    }
+    for (var pass = 0; pass < 8; pass++) {
+      var moved = false;
+      D.forEach(function (o, i) {
+        if (!o.ps.length) return;
+        var old = o.ps.map(function (id) { return has(o.at, id) ? o.at[id] : -1; });
+        o.ps.forEach(function (id, q) { if (old[q] >= 0) cOf(id, o.key)[old[q]]--; });
+        var now = solve(o, i);
+        o.ps.forEach(function (id, q) { o.at[id] = now[q]; cOf(id, o.key)[now[q]]++; if (now[q] !== old[q]) moved = true; });
+      });
+      if (!moved) break;
+    }
+    D.forEach(function (o) {
+      if (!o.ps.length) return;
+      var got = o.busy;
+      o.ps.forEach(function (id, q) {
+        var j = o.at[id]; if (j < np) got |= 1 << j;
+        if (o.home[q] >= 0 && j !== o.home[q] && !(o.busy >> o.home[q] & 1)) out.away.push(o.date);
+        o.bars[id].forEach(function (b) { dutySet(b, j < np ? P0[j] : null, k); out.set++; });
+      });
+      if (got !== full - 1) out.open.push(o.date);
+    });
+    return out;
+  }
+
+  // ================================================================ 祝日（月の表の色だけに出す・人数の計算には入れない）
+  /** その年の祝日 { 'YYYY-MM-DD': 名前 }（2020 年からの決まり・振替休日・国民の休日を含む） */
+  var HOLI = {};
+  function holidays(y) {
+    if (has(HOLI, y)) return HOLI[y];
+    var o = {}, put = function (m, d, n) { o[y + '-' + pad(m) + '-' + pad(d)] = n; };
+    var mon = function (m, k) { var w = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(); return 1 + (8 - w) % 7 + (k - 1) * 7; };
+    var eq = function (a) { return Math.floor(a + 0.242194 * (y - 1980) - Math.floor((y - 1980) / 4)); };
+    put(1, 1, '元日'); put(1, mon(1, 2), '成人の日'); put(2, 11, '建国記念の日'); put(2, 23, '天皇誕生日'); put(3, eq(20.8431), '春分の日'); put(4, 29, '昭和の日');
+    put(5, 3, '憲法記念日'); put(5, 4, 'みどりの日'); put(5, 5, 'こどもの日'); put(7, mon(7, 3), '海の日'); put(8, 11, '山の日'); put(9, mon(9, 3), '敬老の日');
+    put(9, eq(23.2488), '秋分の日'); put(10, mon(10, 2), 'スポーツの日'); put(11, 3, '文化の日'); put(11, 23, '勤労感謝の日');
+    var base = Object.keys(o).sort();
+    base.forEach(function (d) { var a = addDays(d, 1), b = addDays(d, 2); if (!has(o, a) && base.indexOf(b) >= 0) o[a] = '国民の休日'; });
+    base.forEach(function (d) { if (new Date(d + 'T00:00:00Z').getUTCDay() !== 0) return; var x = addDays(d, 1); while (has(o, x)) x = addDays(x, 1); o[x] = '振替休日'; });
+    return (HOLI[y] = o);
+  }
+  function holiday(date) { return holidays(+String(date).slice(0, 4))[date] || ''; }
 
   // ================================================================ 帯
   /** 拘束 L（15分の数）に要る休憩（15分の数）。6時間を超えたら45分・8時間を超えたら60分（P.brk） */
@@ -970,6 +1165,7 @@
     }
     function options(p) { var k = 0; for (var d = 0; d < 7; d++) { var w = windows(p, d); if (w && lenFor(p, w)) k++; } return k; }
     function patPost(p, k, bars) {
+      if (dutyOn(ctx, k)) return '';   // ポジションは、置いた後に dutyFill がまとめて付ける（0.5.0）
       var cnt = {}, pickT = '', bn = Infinity;
       (bars || []).forEach(function (b) { var g = b.segs && b.segs[0] ? b.segs[0].t : ''; if (g) cnt[g] = (cnt[g] || 0) + 1; });
       tasks.forEach(function (t) { if ((t.dept || 'reg') !== k || t.kind === 'reg' || (p.jobs || []).indexOf(t.id) < 0) return; var c = cnt[t.id] || 0; if (c < bn) { bn = c; pickT = t.id; } });
@@ -1540,6 +1736,61 @@
       }
       return { ok: true, data: outP };
     }
+    if (kind === 'duty') {
+      // ポジション（部門ごとの行・0.5.0）。id＝部門の番号（部門のチーフは自分の部門の行だけ直せる）
+      if (!Array.isArray(data) || data.length > 30) return bad('ポジションの行は 30 まで');
+      var outD = [], dd0 = {}, tm3 = taskMap(ref.tasks);
+      for (i = 0; i < data.length; i++) {
+        x = data[i];
+        if (!x || typeof x !== 'object' || typeof x.dept !== 'string' || !ID_RE.test(x.dept) || x.dept === 'reg' || has(dd0, x.dept) || (ref.depts && ref.depts.indexOf(x.dept) < 0)) return bad('ポジションの部門が違います');
+        dd0[x.dept] = true;
+        if (!Array.isArray(x.pos) || x.pos.length < 1 || x.pos.length > DUTY_MAX) return bad('ポジションは部門に 1〜' + DUTY_MAX);
+        var psO = [], pid0 = {}, cs0 = {}, ts0 = {};
+        for (var dj = 0; dj < x.pos.length; dj++) {
+          y = x.pos[dj];
+          if (!y || typeof y !== 'object' || typeof y.id !== 'string' || !ID_RE.test(y.id) || y.id === DUTY_F || has(pid0, y.id)) return bad('ポジションの番号が違います');
+          pid0[y.id] = true;
+          var dn = cleanText(y.name, 12), dc = cleanText(y.c, 2);
+          if (!dn) return bad('ポジションの名前は 1〜12 字');
+          if (!dc || Array.from(dc).length !== 1 || dc.toUpperCase() === DUTY_F) return bad(dn + ': 表に出す字は1字（F は「全部の手伝い」の印）');
+          if (has(cs0, dc)) return bad('同じ字「' + dc + '」のポジションが2つあります');
+          cs0[dc] = true;
+          if (!Array.isArray(y.ts) || !y.ts.length || y.ts.length > 20) return bad(dn + ': 作業を1つ以上選びます');
+          for (var dk1 = 0; dk1 < y.ts.length; dk1++) {
+            var tt0 = y.ts[dk1];
+            if (typeof tt0 !== 'string' || !has(tm3, tt0)) return bad(dn + ': 店に無い作業があります');   // ほかの部門へ移した作業は、ここでは断らない（出すときに dutyOf が落とす）
+            if (has(ts0, tt0)) return bad('作業「' + tm3[tt0].name + '」が2つのポジションに入っています');
+            ts0[tt0] = true;
+          }
+          if (y.aid !== undefined && typeof y.aid !== 'boolean') return bad(dn + ': 「応援に任せる」の形が違います');
+          psO.push(y.aid ? { id: y.id, name: dn, c: dc, ts: y.ts.slice(), aid: true } : { id: y.id, name: dn, c: dc, ts: y.ts.slice() });
+        }
+        if (x.ring !== undefined && x.ring !== null && (!Array.isArray(x.ring) || x.ring.length > 200)) return bad('担当の表の人の並びの形が違います');
+        var rg0 = []; (x.ring || []).forEach(function (v) { if (typeof v === 'string' && ID_RE.test(v) && rg0.indexOf(v) < 0) rg0.push(v); });
+        var hs0 = x.homes === undefined || x.homes === null ? {} : x.homes;
+        if (typeof hs0 !== 'object' || Array.isArray(hs0)) return bad('担当の表の形が違います');
+        var hms = Object.keys(hs0).sort(), hO = {};
+        if (hms.some(function (m) { return !isMonth(m); })) return bad('担当の表の月が違います');
+        hms = hms.slice(-DUTY_KEEP);   // 残すのは新しい 12 か月分（決めていない月は、いちばん近い前の月から送って出す）
+        for (var dm1 = 0; dm1 < hms.length; dm1++) {
+          y = hs0[hms[dm1]]; hO[hms[dm1]] = {};
+          for (var dh = 0; dh < 2; dh++) {
+            var hk = dh ? 'b' : 'a', hv = y && y[hk], hb = {}, seenP = {};
+            if (!hv || typeof hv !== 'object' || Array.isArray(hv)) return bad('担当の表の形が違います');
+            var hks = Object.keys(hv);
+            for (var dq = 0; dq < hks.length; dq++) {
+              if (!ID_RE.test(hks[dq]) || typeof hv[hks[dq]] !== 'string') return bad('担当の表の形が違います');
+              if (!has(pid0, hv[hks[dq]])) continue;   // まとめて無くなったポジション
+              if (has(seenP, hv[hks[dq]])) return bad('同じポジションの担当が2人います');
+              seenP[hv[hks[dq]]] = true; hb[hks[dq]] = hv[hks[dq]];
+            }
+            hO[hms[dm1]][hk] = hb;
+          }
+        }
+        outD.push({ id: x.dept, dept: x.dept, on: !!x.on, pos: psO, ring: rg0, homes: hO });
+      }
+      return { ok: true, data: outD };
+    }
     if (kind === 'wages') {
       if (!data || typeof data !== 'object' || Array.isArray(data)) return bad('時給の形が違います');
       var w = {};
@@ -1847,6 +2098,7 @@
     WISH_YES: WISH_YES, WISH_NO: WISH_NO, isWishV: isWishV, wishOnly: wishOnly, wishWeek: wishWeek, wishText: wishText, checkWish: checkWish,
     PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
     isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId,
+    DUTY_F: DUTY_F, DUTY_MAX: DUTY_MAX, dutyMark: dutyMark, dutyDraft: dutyDraft, dutyOf: dutyOf, dutyOn: dutyOn, dutyCan: dutyCan, dutyRing: dutyRing, dutyShift: dutyShift, dutyHome: dutyHome, dutyHalf: dutyHalf, dutyAt: dutyAt, dutyOpen: dutyOpen, dutySet: dutySet, dutyFill: dutyFill, holiday: holiday,
     HQCLS_RE: HQCLS_RE, DEFAULT_HQCLS: DEFAULT_HQCLS, hqClsOf: hqClsOf, hqClsAt: hqClsAt, checkHqCls: checkHqCls, helpOf: helpOf, helpMonth: helpMonth, helpFp: helpFp, helpYen: helpYen
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.ShiftCore;

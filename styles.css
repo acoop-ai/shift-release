@@ -480,8 +480,8 @@ input.nos{width:7em;}
 .crep .cl{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin-top:3px;}
 .crep .ck{font-weight:700;min-width:11em;}
 .crep .it{padding:1px 6px;border-radius:6px;background:#fff;border:1px solid var(--border);}
-.crep .lnk{border:1px solid #93c5fd;background:#fff;color:#1e40af;border-radius:6px;padding:2px 8px;cursor:pointer;font:inherit;min-height:26px;}
-.crep .lnk:hover{background:#dbeafe;}
+.crep .lnk,.lnk{border:1px solid #93c5fd;background:#fff;color:#1e40af;border-radius:6px;padding:2px 8px;cursor:pointer;font:inherit;min-height:26px;}
+.crep .lnk:hover,.lnk:hover{background:#dbeafe;}
 .ptitle{font-size:15px;font-weight:400;color:var(--muted);margin-left:8px;}
 .pchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}
 .pchip{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 10px 5px 14px;cursor:grab;touch-action:none;user-select:none;font:inherit;font-weight:700;min-height:32px;}
@@ -857,3 +857,50 @@ table.mt.hct input.num{width:6em;}
 .hdp table.hdt td.htm>span{margin:0 4px;}
 .hdp table.hdt select.bad{border-color:var(--short);background:#fff5f5;}
 .hdp .hnote{font-size:13.5px;color:#334155;margin:0 0 8px;}
+
+/* 0.5.0 ポジション（惣菜）: 担当の表＝人の並び×半月・月の表に1字と土日の色（土＝青・日祝＝橙・公休＝灰）。ほかの部門の月の表は前のまま */
+.duty{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:flex-start;}
+.duty .dn0{align-self:center;color:#334155;font-size:14px;}
+.duty .dtw{overflow-x:auto;max-width:100%;}
+table.dtt{border-collapse:separate;border-spacing:0;font-size:14px;}
+table.dtt th,table.dtt td{border-bottom:1px solid var(--border);border-right:1px solid var(--border);padding:2px 4px;text-align:center;white-space:nowrap;}
+table.dtt thead th{background:var(--bg2);font-size:13px;color:#334155;}
+table.dtt th.stick{position:sticky;left:0;z-index:1;background:var(--bg2);text-align:left;padding:2px 8px;}
+table.dtt th small{font-weight:400;color:var(--muted);font-size:12px;}
+table.dtt td.has{background:#fff8e1;}
+table.dtt td.cant select,table.dtt td.cant b{outline:2px dashed #94a3b8;outline-offset:-3px;color:#64748b;}
+table.dtt select{border:1px solid var(--line);border-radius:6px;background:transparent;min-width:3.4em;min-height:28px;font-size:15px;font-weight:700;text-align:center;cursor:pointer;}
+table.dtt .dpn{border:0;background:none;font:inherit;font-weight:700;color:#0b3d75;text-decoration:underline;text-underline-offset:3px;cursor:pointer;min-height:26px;padding:1px 4px;max-width:9em;overflow:hidden;text-overflow:ellipsis;}
+table.dtt th.on{background:#dbeafe;}
+.dsd{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1 1 320px;}
+.dlg{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:13.5px;color:#334155;}
+.dlg b{display:inline-block;min-width:1.5em;margin-right:3px;text-align:center;border:1px solid var(--line);border-radius:5px;background:#fff8e1;color:#0f172a;}
+.dwn{font-size:13.5px;color:#7c4a03;}
+.duty .row,.dex .row{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;font-size:13.5px;}
+.dsh{display:inline-flex;align-items:center;gap:4px;font-size:13.5px;color:#334155;}
+.dex{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 10px;background:#fbfdff;border:1px solid var(--accent);border-radius:8px;overflow-x:auto;}
+.dcan{display:inline-flex;flex-wrap:wrap;gap:4px 12px;align-items:center;font-size:14px;}
+.dcan label{display:inline-flex;gap:4px;align-items:center;min-height:28px;cursor:pointer;}
+table.ded td{text-align:left;padding:3px 6px;}
+table.ded td.num.bad{color:var(--short);font-weight:700;background:var(--shortBg);}
+table.ded input{border:1px solid var(--line);border-radius:6px;padding:3px 6px;background:#fff;}
+table.ded input.bad{border-color:var(--short);background:#fff5f5;}
+table.ded td.dai{text-align:center;}
+table.ded td.dai input{width:20px;height:20px;}
+table.ded input.dc1{width:2.6em;text-align:center;font-weight:700;}
+table.ded input.dn1{width:11em;}
+.dbt .btn{margin-right:6px;}
+.dstop{margin-left:auto;}
+table.dutyt thead th.csat{background:#dbeafe;} table.dutyt thead th.csun{background:#ffe3c2;}
+table.dutyt td.csat{background:#eaf3ff;} table.dutyt td.csun{background:#fff1de;}
+table.dutyt td.w .mc{background:transparent;}
+table.dutyt td.w .mc:hover{background:#dbeafe;}
+table.dutyt td.pof .mc{background:#d5dbe3;}
+table.dutyt .mc{height:40px;}
+table.dutyt td.w .mc b{font-size:16px;line-height:1.15;color:#0f172a;}
+table.dutyt td.w .mc b.nop{color:#94a3b8;}
+table.dutyt td.w .mc i{font-size:11px;letter-spacing:-.02em;white-space:nowrap;color:#475569;}
+table.dutyt td.w .mc i.lg{font-size:10px;letter-spacing:-.05em;}
+table.dutyt tr.dopen td{font-size:15px;font-weight:700;text-align:center;}
+table.dutyt tr.dopen td.gap{background:#fde68a;color:#7c2d12;}
+.pled.dpos .btn.pv b{font-size:15px;}
