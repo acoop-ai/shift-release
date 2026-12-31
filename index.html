@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="ヒトトキ">
 <!-- /home-icon -->
 <link rel="stylesheet" href="mitsubachi.css?v=0.4.4">
-<link rel="stylesheet" href="styles.css?v=0.5.0">
+<link rel="stylesheet" href="styles.css?v=0.6.0">
 </head>
 <body>
 <header class="top" id="top">
@@ -59,9 +59,10 @@
     </section>
     <div class="demobar" id="demoBar" hidden role="note"><b>見本の店（架空）</b><span>本物の名前・数は入れない</span><button type="button" class="btn sm" id="demoReset" hidden>見本を元に戻す</button></div>
 
-    <!-- 1 シフトを作る -->
+    <!-- 2 週の表（時間帯） -->
     <section class="scr" id="scr-shift" hidden aria-labelledby="h-shift">
-      <h2 class="vh" id="h-shift">シフトを作る</h2>
+      <h2 class="vh" id="h-shift">週の表（時間帯）</h2>
+      <div class="flow" id="flowW" hidden></div>
       <div class="band" id="band">
         <div class="brow">
           <label class="fld"><span>店</span><select id="store" aria-label="店"></select></label>
@@ -101,7 +102,7 @@
       </div>
     </section>
 
-    <!-- 2 月の表（出勤の日・1人の月） -->
+    <!-- 1 月の表（出勤日・ポジション・1人の月） -->
     <section class="scr" id="scr-month" hidden aria-labelledby="h-month">
       <h2 id="h-month" class="sh">月の表 <span class="ptitle" id="monTitle"></span></h2>
       <div class="band" id="monBand">
@@ -124,6 +125,7 @@
           <button type="button" class="info" id="monLead" aria-label="月の表の使い方（押すと開く）" aria-expanded="false" hidden>ⓘ</button>
         </div>
       </div>
+      <div class="flow" id="flowM" hidden></div>
       <div class="mimp" id="monImp" hidden></div>
       <div class="duty" id="dutyBox" hidden></div>
       <p class="err" id="dutyErr" role="alert"></p>
