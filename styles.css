@@ -904,3 +904,38 @@ table.dutyt td.w .mc i.lg{font-size:10px;letter-spacing:-.05em;}
 table.dutyt tr.dopen td{font-size:15px;font-weight:700;text-align:center;}
 table.dutyt tr.dopen td.gap{background:#fde68a;color:#7c2d12;}
 .pled.dpos .btn.pv b{font-size:15px;}
+
+/* 0.6.0 入力の流れ: 出勤日 → ポジション → 時間帯。いまの段＝青の地・次にする段＝橙の点・済んだ段＝緑の ✓・自動の段＝薄く */
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin:0 0 8px;}
+.fsteps{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;}
+.fst{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:4px 14px;border:1px solid var(--line);border-radius:10px;background:#fff;color:#1e293b;font:inherit;font-size:16px;font-weight:700;cursor:pointer;white-space:nowrap;}
+.fst:hover{border-color:var(--accent);}
+.fst b{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:#e2e8f0;color:#334155;font-size:14px;}
+.fst small{font-size:13px;font-weight:400;color:#475569;}
+.fst.ok small::before{content:"✓ ";color:#15803d;font-weight:700;}
+.fst.todo small{color:#7c2d12;font-weight:700;}
+.fst.todo small::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#ea580c;margin-right:5px;}
+.fst.gap small{background:#fde68a;color:#7c2d12;border-radius:6px;padding:1px 6px;}
+.fst.quiet{font-weight:400;color:#475569;border-style:dashed;}
+.fst[aria-current="step"]{background:var(--accentBg);border:2px solid var(--accent);color:#0b3d75;padding:3px 13px;font-weight:700;}
+.fst[aria-current="step"] b{background:var(--accent);color:#fff;}
+.far{color:#64748b;}
+.fnx{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:14.5px;color:#334155;}
+.fnx .btn{min-height:36px;font-size:15px;padding:4px 12px;}
+.fgo.pri{animation:fgo 1.6s ease-in-out 3;}
+@keyframes fgo{50%{box-shadow:0 0 0 5px rgba(31,94,140,.22);}}
+@media (prefers-reduced-motion:reduce){.fgo.pri{animation:none;}}
+@media (max-width:760px){.fst{padding:4px 10px;font-size:15px;} .fst[aria-current="step"]{padding:3px 9px;} .far{display:none;}}
+table.dayt td.w .mc b{font-size:14px;font-weight:400;color:#0b3d75;}
+table.dayt td.pof .mc b{font-size:15px;color:#0f172a;}
+table.dayt .mc{height:36px;position:relative;}
+table.dayt .mc.wx::after{content:"×";position:absolute;right:2px;top:0;font-size:11px;font-weight:700;color:#9f1239;}
+table.dayt tr.tot td.few{background:#fde68a;color:#7c2d12;}
+table.dayt td.dcnt b{font-size:15px;} table.dayt td.dcnt small{margin-left:3px;font-size:12.5px;font-weight:700;}
+table.dayt td.dcnt.ng{background:#fde68a;color:#7c2d12;} table.dayt td.dcnt.ok{color:#15803d;}
+table.mtab input.goal{width:2.9em;min-height:28px;border:1px solid var(--line);border-radius:6px;text-align:right;font:inherit;font-size:14.5px;padding:2px 5px;background:#fff;}
+table.mtab input.goal::placeholder{color:#64748b;}
+table.mtab input.goal.bad,.dtime.bad{border-color:var(--short);background:#fff5f5;}
+.dtime{width:9em;min-height:32px;border:1px solid var(--line);border-radius:6px;font:inherit;padding:3px 8px;}
+table.dayt{width:100%;}
+table.dayt .mc{min-width:28px;} table.dayt thead th.dd{min-width:29px;} table.dayt td.num{padding:2px 4px;} table.dayt th.stick{max-width:9em;}
