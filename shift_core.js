@@ -1,4 +1,4 @@
-// 業務シフトの計算（shift-core-0.6.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
+// 業務シフトの計算（shift-core-0.7.0）。画面（app.js）・窓口（GAS に Core.gs として同じ物を貼る）・node の試験で同じ物を使う。
 //   試作 dev/proto/shift_core.js の待ち行列の式（Erlang C＋Allen-Cunneen）を写し、契約・持ち場の塗り分け・合計・見張り・契約どおりの提案を足した。
 //   時刻は 15 分ごとの番号（slot）: 0＝0:00・40＝10:00。帯は [s, e)・休憩は [b, b+bl)・持ち場の塗り分けは segs＝[{ s, e, t, no? }]（s〜e をすき間なく覆う・no＝レジの何番）。
 //   役目（責任者・点検・教える人など）は帯の marks＝[{ s, e, k }]（帯の中の時間）。
@@ -6,7 +6,7 @@
 //   0.2.0: 部門（org.depts）→ 持ち場（tasks・dept を持つ・データの名前は前の版の「作業」のまま）→ 人（staff・dept＝所属の部門）。前の版のデータ（dept が無い）はレジの部門として読む。
 (function (root) {
   'use strict';
-  var VERSION = 'shift-core-0.6.0';
+  var VERSION = 'shift-core-0.7.0';
   var DAYS = ['月', '火', '水', '木', '金', '土', '日'];
   var CLS = ['社員', '嘱託', 'パート', 'アルバイト'];
   var KINDS = ['reg', 'att', 'other'];
@@ -422,7 +422,7 @@
     var cnt = {}, td = taskDept(ctx.tasks), sm = staffMap(ctx.staff), out = {};
     (days || []).forEach(function (bars) {
       (bars || []).forEach(function (b) {
-        if (!isMonBar(b)) return;
+        if (!isTableBar(b)) return;
         var k = barDept(b, sm[b.st], td); if (!k) return;
         var c = cnt[k] || (cnt[k] = {}); c[b.s] = (c[b.s] || 0) + 1;
       });
@@ -445,7 +445,7 @@
       (bars || []).forEach(function (b) {
         if (!b || b.g) return;
         var k = barDept(b, sm[b.st], td); if (!k) return;
-        if (!isMonBar(b)) { mix[k + '|' + d] = true; return; }
+        if (!isTableBar(b)) { mix[k + '|' + d] = true; return; }
         (out[k] || (out[k] = [0, 0, 0, 0, 0, 0, 0]))[d] += workOf(b);
       });
     });
@@ -1847,15 +1847,20 @@
   /** その月の日が入る週（月曜）の並び（4〜6 週） */
   function monthWeeks(month) { var seen = {}, out = []; monthDates(month).forEach(function (x) { if (!seen[x.week]) { seen[x.week] = 1; out.push(x.week); } }); return out; }
   // ================================================================ 月の表（出勤・公休・有休。0.2.4）
-  //   月の表の1行＝店×月×部門×人。中身＝{ 'YYYY-MM-DD': '出' | '公休' | '有休' }（無い日＝決めていない）。
+  //   月の表の1行＝店×月×部門×人。中身＝{ 'YYYY-MM-DD': '出' | '◎' | '公休' | '有休' }。◎＝出勤（わけのメモつき・0.7.0）。
+  //   空欄も出勤（0.7.0・PO 2027-01-01「出勤は○または空欄」）: 字は入れずに、帯（番号 mb…）だけを置く（BLANK_ON）。提案で動かしてよい。○（出）を押した日の帯は mp…＝動かさない。
   //   出＝その部門の帯が無ければ、持ち場が空欄の帯（出勤の帯）を置く。公休・有休・消す＝月の表から置いた帯（まだ持ち場を塗っていない物）だけを外す。
   //   手で置いた帯・持ち場を塗った帯には触らない（公休なのに帯がある日は kept に出す）。
-  var PLAN_V = ['出', '公休', '有休'];
+  var PLAN_V = ['出', '◎', '公休', '有休'], BLANK_ON = '*';
+  /** 出勤の字か（○＝出・◎） */
+  function isWorkV(v) { return v === '出' || v === '◎'; }
   var PLAN_OFF = { '公休': true, '有休': true };
   function isPlanV(v) { return PLAN_V.indexOf(v) >= 0; }
   /** 月の表で出勤日を決めた帯か: mp＝置いただけ（持ち場も時刻もこれから）・mq＝ポジションか時刻が決まった（0.6.0） */
   function isMonBar(b) { return !!b && typeof b.id === 'string' && /^m[pq]/.test(b.id) && !b.g; }
-  function monDone(id) { return /^mp/.test(id) ? 'mq' + id.slice(2) : id; }
+  function monDone(id) { return /^mp/.test(id) ? 'mq' + id.slice(2) : /^mb/.test(id) ? 'mc' + id.slice(2) : id; }
+  /** 月の表から置いた帯の全部（空欄の出勤 mb・mc も・0.7.0） */
+  function isTableBar(b) { return !!b && typeof b.id === 'string' && /^m[pqbc]/.test(b.id) && !b.g; }
   /** 1か月の残りの日数 n を、週ごとの空いている日の数 free（週の順）に、かたよらないように分ける（0.6.0） */
   function monthQuota(n, free) {
     var tot = 0, cum = 0, done = 0; free.forEach(function (f) { tot += f; });
@@ -1865,13 +1870,14 @@
   /** 月の表から置く帯の番号（同じ日・人・部門なら同じ番号＝何回置いても1本） */
   function planBarId(date, pid, dept) { return 'mp' + hashId(date + '|' + pid + '|' + dept); }
   /** 月の表から置いて、まだ持ち場を塗っていない帯か */
-  function isPlanBar(b) { return !!b && typeof b.id === 'string' && b.id.slice(0, 2) === 'mp' && !b.g && (b.segs || []).every(function (g) { return g.t === ''; }); }
+  function isPlanBar(b) { return !!b && typeof b.id === 'string' && /^m[pb]/.test(b.id) && !b.g && (b.segs || []).every(function (g) { return g.t === ''; }); }
   /**
    * 出勤の帯（持ち場は空欄・部門 dept）。始まり start（15 分の数）が無ければ、その曜日の入れる時間の始まり（無ければ部門の時間の始まり）。
    * そろって始まる部門も、入れる時間がそれより遅い人は、入れる時間の始まりから（0.6.0）。時刻を渡した帯だけ fix（提案で時刻を動かさない）。
    * 長さ＝契約の実働＋休憩。部門の時間（と入れる時間）に収める。休憩は部門の休憩の時間に入れば、その中のまん中
    */
   /** 帯を置ける幅（窓口の帯の確かめと同じ: 営業の前後と、部門の時間を全部含む） */
+  var MEMO_MAX = 20;
   function planWin(ctx) { var R = dayRange(ctx), mg = num(ctx.P.margin, 4); return [Math.max(0, Math.min(ctx.store.open - mg, R.t0)), Math.min(96, Math.max(ctx.store.close + mg, R.t0 + R.n))]; }
   function planBar(p, d, date, dept, ctx, start) {
     var P = ctx.P, dp = deptMap(ctx.org)[dept], sp = deptSpan(dp, ctx.store), a = availOf(p, d), c = contractOf(p, P), s, e;
@@ -1898,19 +1904,20 @@
   /**
    * 月の表の1日（人 p・部門 dept・字 v）を、その日の帯に当てる（写しを返す）。
    * 公休・有休・消す＝月の表から置いただけの帯と、提案で置いた帯を外す。手で直した帯（fix）は残す（0.6.0 から提案の帯も外す）
+   * BLANK_ON（空欄の出勤・0.7.0）＝帯が無ければ mb の帯を置く。出・◎＝mp の帯を置き、mb の帯があれば「動かさない帯」に替える
    * 返す: { bars, added: 0|1, removed: 数, kept: 公休・有休・消すなのに残した帯の数 }
    */
   function planDay(bars, p, dept, v, date, d, ctx, start) {
-    var td = taskDept(ctx.tasks), out = [], removed = 0, kept = 0, has = false;
+    var td = taskDept(ctx.tasks), out = [], removed = 0, kept = 0, has = false, added = 0, on = isWorkV(v) || v === BLANK_ON;
     (bars || []).forEach(function (b) {
       var mine = b.st === p.id && !b.g && barDept(b, p, td) === dept;
-      if (mine && v !== '出') { if (isPlanBar(b) || !b.fix) { removed++; return; } kept++; }
-      if (mine) has = true;
-      out.push(clone(b));
+      if (mine && !on) { if (isPlanBar(b) || !b.fix) { removed++; return; } kept++; }
+      var c = clone(b);
+      if (mine) { has = true; if (isWorkV(v) && /^m[bc]/.test(c.id)) { c.id = (c.id.charAt(1) === 'b' ? 'mp' : 'mq') + c.id.slice(2); added = 1; } }
+      out.push(c);
     });
-    var added = 0;
-    if (v === '出' && !has) {
-      var nb = planBar(p, d, date, dept, ctx, start);
+    if (on && !has) {
+      var nb = planBar(p, d, date, dept, ctx, start); if (nb && v === BLANK_ON) nb.id = 'mb' + nb.id.slice(2);
       // ほかの部門の帯と重なるなら置かない（同じ人は同じ時間に2つの部門に出ない）
       if (nb && !out.some(function (o) { return o.st === p.id && o.s < nb.e && nb.s < o.e; })) { out.push(nb); added = 1; }
     }
@@ -1985,8 +1992,8 @@
     return { ok: true, rows: out };
   }
   /**
-   * 窓口で確かめる: 月の表に書く行 [{ pid, set: { 日: 字 | '' }, start: { 日: 15 分の数 } }]（部門 dept・月 month）。
-   * 人＝この店の人でその部門に出る人・日＝その月の日・字＝出／公休／有休／''（消す）・始まり＝部門の時間の中。返す { ok, rows | msg }
+   * 窓口で確かめる: 月の表に書く行 [{ pid, set: { 日: 字 | '' }, start: { 日: 15 分の数 }, memo: { 日: わけ | '' }, blank: { 日: 1 空欄の出勤を置く | 0 外す } }]（部門 dept・月 month）。
+   * 人＝この店の人でその部門に出る人・日＝その月の日・字＝出／◎／公休／有休／''（消す）・始まり＝部門の時間の中。返す { ok, rows | msg }
    */
   function checkPlan(rows, month, dept, ctx) {
     var bad = function (m) { return { ok: false, msg: m }; };
@@ -2006,10 +2013,11 @@
       if (!r.set || typeof r.set !== 'object' || Array.isArray(r.set)) return bad('月の表の行の形が違います');
       var set = {}, ks = Object.keys(r.set), hasG = r.goal !== undefined;   // goal＝その月の出勤日数の目標（有休も数える・null＝消す）
       if (hasG && r.goal !== null && !(isInt(r.goal) && r.goal >= 0 && r.goal <= 31)) return bad('月の日数は 0〜31 です');
-      if ((!ks.length && !hasG) || ks.length > 31) return bad('月の表の行の形が違います');
+      var obj = function (o) { return o === undefined || o === null ? [] : typeof o === 'object' && !Array.isArray(o) ? Object.keys(o) : null; }, mk = obj(r.memo), bk = obj(r.blank);
+      if (!mk || !bk || mk.length > 31 || bk.length > 31 || (!ks.length && !hasG && !mk.length && !bk.length) || ks.length > 31) return bad('月の表の行の形が違います');
       for (var j = 0; j < ks.length; j++) {
         var v = r.set[ks[j]];
-        if (!has(days, ks[j]) || (v !== '' && !isPlanV(v))) return bad('月の表の日か字が違います（出・公休・有休）');
+        if (!has(days, ks[j]) || (v !== '' && !isPlanV(v))) return bad('月の表の日か字が違います（○・◎・公休・有休）');
         set[ks[j]] = v;
       }
       var start = {};
@@ -2018,11 +2026,13 @@
         var ss = Object.keys(r.start);
         for (var k = 0; k < ss.length; k++) {
           var t = r.start[ss[k]];
-          if (set[ss[k]] !== '出' || !isInt(t) || t < sp[0] || t >= sp[1]) return bad('始まりの時刻が部門の時間の外です');
+          if (!(isWorkV(set[ss[k]]) || (r.blank && r.blank[ss[k]] === 1)) || !isInt(t) || t < sp[0] || t >= sp[1]) return bad('始まりの時刻が部門の時間の外です');
           start[ss[k]] = t;
         }
       }
       var row = { pid: r.pid, set: set, start: start }; if (hasG) row.goal = r.goal;
+      if (mk.length) { row.memo = {}; for (k = 0; k < mk.length; k++) { if (!has(days, mk[k]) || typeof r.memo[mk[k]] !== 'string') return bad('◎のわけの形が違います'); row.memo[mk[k]] = cleanText(r.memo[mk[k]], MEMO_MAX); if (row.memo[mk[k]] === null) return bad('◎のわけは ' + MEMO_MAX + ' 字までです'); } }
+      if (bk.length) { row.blank = {}; for (k = 0; k < bk.length; k++) { if (!has(days, bk[k]) || (r.blank[bk[k]] !== 1 && r.blank[bk[k]] !== 0) || (has(set, bk[k]) && set[bk[k]] !== '')) return bad('空欄の日の形が違います'); row.blank[bk[k]] = r.blank[bk[k]]; } }
       out.push(row);
     }
     return { ok: true, rows: out };
@@ -2111,6 +2121,94 @@
     return { yen: Math.round(yen), noRate: noRate };
   }
 
+
+  // ================================================================ 何人なら黒字か（0.7.0・PO 2027-01-01）
+  //   元＝部門損益検討表の月の数（店×部門・千円）。1か月＝[売上, 粗利, 売上総利益, 販売費, 人件費, 一般管理費A, 一般管理費B, 減価償却, 労働時間]。
+  //   前の月までの数だけで、その月の「使える人件費」を見込む（率は直近6か月の真ん中・売上は前年の同じ月 × 直近3か月の前年比の真ん中）。
+  //   主な線＝レジ・事務所（他共通）の赤字も、粗利の割合で負担して黒字。7〜9月の 708 件で、黒字か赤字かの当たり 92%（窓口の外で試した数・README）
+  var PL_K = '他共通', PL_DEPTS = ['農産', '畜産', '水産', '惣菜', '日配', 'グロ', 'ベーカリー'], PL_N = 9, PL_MIN = 3;
+  var PL_OF = { nousan: '農産', chikusan: '畜産', suisan: '水産', sozai: '惣菜', nikka: '日配', gro: 'グロ', bakery: 'ベーカリー', reg: PL_K, office: PL_K };
+  function median(l) { if (!l.length) return null; l = l.slice().sort(function (a, b) { return a - b; }); var n = l.length; return n % 2 ? l[(n - 1) / 2] : (l[n / 2 - 1] + l[n / 2]) / 2; }
+  function r1(x) { return x === null || x === undefined || !isFinite(x) ? null : Math.round(x * 10) / 10; }
+  function ymDays(month) { return new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate(); }
+  function plRow(v) { return Array.isArray(v) && v.length === PL_N && v.every(function (x) { return typeof x === 'number' && isFinite(x); }); }
+  /** 1つの部門の、その月の見込み。rows＝{ '2026-09': 1か月 }。数が足りなければ null */
+  function plFc(rows, month) {
+    var ks = Object.keys(rows || {}).filter(function (k) { return isMonth(k) && k < month && plRow(rows[k]); }).sort();
+    var past = ks.filter(function (k) { return rows[k][0] > 0 && rows[k][1] > 0; }).slice(-6); if (past.length < PL_MIN) return null;
+    var v = past.map(function (k) { return rows[k]; }), yo = [], ly = rows[addMonths(month, -12)];
+    var md = function (fn) { return median(v.map(fn)); };
+    ks.slice(-3).forEach(function (k) { var q = rows[addMonths(k, -12)]; if (plRow(q) && q[0] > 0 && rows[k][0] > 0) yo.push(rows[k][0] / q[0]); });
+    var o = { last: ks[ks.length - 1], days: ymDays(month), yoy: null };
+    if (plRow(ly) && ly[0] > 0 && yo.length) { o.yoy = median(yo); o.sales = ly[0] * o.yoy; }
+    else o.sales = median(past.slice(-3).map(function (k) { return rows[k][0] / ymDays(k); })) * o.days;
+    o.gp = o.sales * md(function (x) { return x[1] / x[0]; });
+    o.oth = o.gp * md(function (x) { return (x[2] - x[1]) / x[1]; });
+    o.sell = o.sales * md(function (x) { return x[3] / x[0]; });
+    o.ga = o.gp * md(function (x) { return x[5] / x[1]; });
+    o.gb = md(function (x) { return x[6]; });
+    o.dep = o.gp * md(function (x) { return x[7] / x[1]; });
+    o.lab = md(function (x) { return x[4]; });
+    var h = v.filter(function (x) { return x[4] > 0 && x[8] > 0; });
+    o.rate = h.length >= PL_MIN ? median(h.map(function (x) { return x[4] / x[8]; })) : null;   // 1時間の人件費（千円）
+    o.allow = o.gp + o.oth - o.sell - o.ga - o.gb - o.dep;                                         // 使える人件費（部門だけ）
+    o.keep = (o.gp + o.oth - o.sell - o.ga - o.dep) / o.sales;                                     // 売上が1円ふえたときに残る割合
+    return o;
+  }
+  /** 他共通（レジ・事務所）の見込み: 売上がほとんど無いので、率でなく円の真ん中 */
+  function plCommon(rows, month) {
+    var ks = Object.keys(rows || {}).filter(function (k) { return isMonth(k) && k < month && plRow(rows[k]) && rows[k][4] > 0; }).sort().slice(-6); if (ks.length < PL_MIN) return null;
+    var v = ks.map(function (k) { return rows[k]; }), md = function (fn) { return median(v.map(fn)); }, h = v.filter(function (x) { return x[8] > 0; });
+    var o = { last: ks[ks.length - 1], lab: md(function (x) { return x[4]; }), rate: h.length >= PL_MIN ? median(h.map(function (x) { return x[4] / x[8]; })) : null };
+    o.allow = md(function (x) { return x[2] - x[3] - x[5] - x[6] - x[7]; });
+    return o;
+  }
+  /**
+   * 1つの店の、その月の線。pl＝{ 部門の名前: { 月: 1か月 } }・rates＝{ 部門の名前: 1時間の人件費（千円・店の時給から） }（無ければ検討表から）。
+   * 返す { month, days, last, g: { 部門の名前: { sales, rate, own, cap: [負担込み, 部門だけ]（時間）, up（1時間ふえるごとに要る売上・千円）, share, allow, fc } } }・出せなければ null
+   */
+  function plStore(pl, month, rates) {
+    if (!pl || !isMonth(month)) return null;
+    var fc = {}, gp = 0, left = 0, keep = 0, sales = 0, last = '', g = {};
+    PL_DEPTS.concat([PL_K]).forEach(function (k) { Object.keys(pl[k] || {}).forEach(function (m) { if (isMonth(m) && m < month && m > last && plRow(pl[k][m]) && pl[k][m][0] > 0) last = m; }); });
+    if (!last || last < addMonths(month, -12)) return null;   // 数が古すぎる（閉じた店など）
+    PL_DEPTS.forEach(function (k) {
+      var x = plFc(pl[k], month); if (!x || x.last !== last) return;   // 途中で無くなった部門（惣菜に合わさったベーカリーなど）は使わない
+      fc[k] = x; gp += x.gp; left += x.allow - x.lab; keep += x.keep * x.sales; sales += x.sales;
+    });
+    if (!Object.keys(fc).length || !(gp > 0)) return null;
+    var K = plCommon(pl[PL_K], month), need = K ? Math.max(0, K.lab - K.allow) : 0;
+    function one(x, k, allow, share, keep1) {
+      var own = !!(rates && rates[k] > 0), rate = own ? rates[k] : x.rate; if (!(rate > 0)) return;
+      g[k] = { sales: x.sales, rate: rate, own: own, cap: [(allow - share) / rate, k === PL_K ? null : allow / rate], up: keep1 > 0 ? rate / keep1 : null, share: share, allow: allow, fc: x };
+    }
+    Object.keys(fc).forEach(function (k) { var x = fc[k]; one(x, k, x.allow, need * x.gp / gp, x.keep); });
+    if (K) one({ sales: sales, rate: K.rate, lab: K.lab, last: K.last }, PL_K, left + K.allow, 0, keep / sales);
+    return { month: month, days: ymDays(month), last: last, g: g };
+  }
+  /** シフトの部門 → 検討表の部門の名前（ベーカリーの行が無い店は、惣菜に入っている）。無ければ '' */
+  function plKey(g, id) { var k = has(PL_OF, id) ? PL_OF[id] : ''; if (k === 'ベーカリー' && g && !has(g, k)) k = '惣菜'; return k && g && has(g, k) ? k : ''; }
+  /** 区分ごとの平均の時給（円）→ その部門の1時間の人件費（千円）。契約の週の時間でならす。1つでも時給の無い区分があれば null */
+  function plWage(staff, P, wages, ids) {
+    var t = 0, y = 0, ok = true;
+    (staff || []).forEach(function (p) { if (p.off || ids.indexOf(p.dept || 'reg') < 0) return; var w = clsVal(wages || {}, p.cls), q = contractOf(p, P).week; if (!(w > 0)) { ok = false; return; } t += q; y += q * w; });
+    return ok && t > 0 ? y / t / 1000 : null;
+  }
+  /** その部門の1人分の時間: いちばん多い契約の1日の時間（日数で重みをつける・同じなら長い方） */
+  function plUnit(staff, P, ids) {
+    var m = {}, best = 0;
+    (staff || []).forEach(function (p) { if (p.off || ids.indexOf(p.dept || 'reg') < 0) return; var c = contractOf(p, P); m[c.day] = (m[c.day] || 0) + c.days; });
+    Object.keys(m).forEach(function (k) { k = Number(k); if (k > 0 && (!best || m[k] > m[best] || (m[k] === m[best] && k > best))) best = k; });
+    return best || 8;
+  }
+  /** 線（時間）と予定（時間）→ 画面に出す形。unit＝1人分の時間・days＝月の日数。{ max: 何人分まで黒字, now, over: 足りない時間, seg: [{ n, ok, up: 足りない売上（月・千円） }] } */
+  function plView(cap, up, now, unit, days) {
+    var one = unit * days, max = Math.max(0, Math.floor(cap / one + 0.02)), nw = now / one, lo = Math.max(1, Math.min(max, Math.floor(nw + 0.02))), hi = Math.max(max + 2, Math.ceil(nw - 0.02)), seg = [];
+    if (hi - lo > 4) { if (nw > max) hi = Math.max(max + 2, Math.ceil(nw - 0.02)), lo = Math.max(1, Math.min(lo, max), hi - 4); else lo = Math.max(1, hi - 4); }
+    for (var n = lo; n <= hi; n++) { var gap = n * one - cap; seg.push({ n: n, ok: n <= max, gap: gap, up: n > max && up ? Math.max(0, gap) * up : 0 }); }
+    return { max: max, now: nw, over: now - cap, up: up && now > cap ? (now - cap) * up : 0, seg: seg };
+  }
+
   root.ShiftCore = {
     VERSION: VERSION, DAYS: DAYS, CLS: CLS, KINDS: KINDS, COLORS: COLORS, DEFAULT_PARAMS: DEFAULT_PARAMS, ID_RE: ID_RE,
     DEPT_COLORS: DEPT_COLORS, DEFAULT_ORG: DEFAULT_ORG, MARK_LEAD: MARK_LEAD, defaultPosts: defaultPosts, defaultTasks: defaultTasks,
@@ -2129,9 +2227,10 @@
     checkBars: checkBars, checkMaster: checkMaster, cleanText: cleanText,
     shapeOf: shapeOf, shapeDiff: shapeDiff, shapeState: shapeState, scOfRules: scOfRules,
     WISH_YES: WISH_YES, WISH_NO: WISH_NO, isWishV: isWishV, wishOnly: wishOnly, wishWeek: wishWeek, wishText: wishText, checkWish: checkWish,
-    PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, isMonBar: isMonBar, monthQuota: monthQuota, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
+    PLAN_V: PLAN_V, PLAN_OFF: PLAN_OFF, BLANK_ON: BLANK_ON, MEMO_MAX: MEMO_MAX, isWorkV: isWorkV, isTableBar: isTableBar, isMonBar: isMonBar, monthQuota: monthQuota, isPlanV: isPlanV, planBarId: planBarId, isPlanBar: isPlanBar, planBar: planBar, planWin: planWin, planDay: planDay, planOffs: planOffs, checkPlan: checkPlan,
     isWeek: isWeek, addDays: addDays, mondayOf: mondayOf, dayLabel: dayLabel, isMonth: isMonth, addMonths: addMonths, monthOfDate: monthOfDate, monthDates: monthDates, monthWeeks: monthWeeks, personDay: personDay, copyWeek: copyWeek, sameWeekLastMonth: sameWeekLastMonth, hashId: hashId,
     DUTY_F: DUTY_F, DUTY_MAX: DUTY_MAX, dutyMark: dutyMark, dutyDraft: dutyDraft, dutyOf: dutyOf, dutyOn: dutyOn, dutyCan: dutyCan, dutyRing: dutyRing, dutyShift: dutyShift, dutyHome: dutyHome, dutyHalf: dutyHalf, dutyAt: dutyAt, dutyOpen: dutyOpen, dutySet: dutySet, dutyFill: dutyFill, holiday: holiday,
+    PL_K: PL_K, PL_DEPTS: PL_DEPTS, PL_OF: PL_OF, PL_N: PL_N, plRow: plRow, plFc: plFc, plCommon: plCommon, plStore: plStore, plKey: plKey, plWage: plWage, plUnit: plUnit, plView: plView, median: median, r1: r1,
     HQCLS_RE: HQCLS_RE, DEFAULT_HQCLS: DEFAULT_HQCLS, hqClsOf: hqClsOf, hqClsAt: hqClsAt, checkHqCls: checkHqCls, helpOf: helpOf, helpMonth: helpMonth, helpFp: helpFp, helpYen: helpYen
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.ShiftCore;
