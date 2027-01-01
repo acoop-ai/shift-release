@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.6.1'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.6.2'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -1554,7 +1554,7 @@
           if (A.mon && A.mon.month === q.month) loadMonth(true);
         }
       }
-      if (ok) setSave('ok', '✓ 自動保存 ' + nowHm()); else setSave('ng', '⚠ 保存できない直しがありました');
+      if (ok) setSave('ok', '✓ 自動保存 ' + nowHm(), 'plan'); else setSave('ng', '⚠ 保存できない直しがありました');
       if (kept) toast('休みにした日に、手で置いた帯が ' + kept + ' 本あります（週の表で消せます）');
       mark('月の表の保存', performance.now() - t0);
     } catch (e) {
@@ -1631,7 +1631,7 @@
           if (A.mon && A.mon.month === q.month) loadMonth(true);
         }
       }
-      if (ok) setSave('ok', '✓ 自動保存 ' + nowHm()); else setSave('ng', '⚠ 保存できない直しがありました');
+      if (ok) setSave('ok', '✓ 自動保存 ' + nowHm(), 'wish'); else setSave('ng', '⚠ 保存できない直しがありました');
       mark('希望の保存', performance.now() - t0);
     } catch (e) {
       setSave('ng', '⚠ 保存できませんでした（' + e.message + '）・5 秒後にもう一度送ります');
@@ -1859,7 +1859,7 @@
         });
       });
       if (lost) toast('ほかの人が先に直した ' + lost + ' 日は、その人の直しにしました');
-      setSave('ok', '✓ 自動保存 ' + nowHm()); mark('その日のポジションの保存', performance.now() - t0);
+      setSave('ok', '✓ 自動保存 ' + nowHm(), 'days'); mark('その日のポジションの保存', performance.now() - t0);
     } catch (e) {
       if (retryable(e) && A.code === code) { Object.keys(sent).forEach(function (key) { A.yq[key] = true; }); setSave('ng', '⚠ 保存できませんでした（' + e.message + '）・5 秒後にもう一度送ります'); A.ytimer = setTimeout(flushDays, 5000); }
       else { setSave('ng', '⚠ 保存できない直しがありました'); toast('保存できませんでした: ' + e.message + '（読み直しました）'); loadMonth(true); }
@@ -3130,14 +3130,22 @@
   function refocus(id) { var el = A.barEls[id]; if (el) el.focus({ preventScroll: false }); }
 
   // ================================================================ 自動保存（手が止まって 0.7 秒・曜日ごとの版・送り番号）
-  function setSave(kind, text) { var s = $('save'); clear(s); s.className = 'savest ' + (kind || ''); s.title = text || ''; if (kind === 'busy') s.appendChild(h('span', { class: 'spin' })); s.appendChild(document.createTextNode(text || '')); }
+  /** まだ終わっていない保存（self＝いま終わった物の名前）。あれば右上の字を返す */
+  function saveLeft(self) {
+    var n = function (o) { return Object.keys(o || {}).length; };
+    if ((A.saving && self !== 'day') || (A.psaving && self !== 'plan') || (A.wsaving && self !== 'wish') || (A.ysaving && self !== 'days') || (A.hcSaving && self !== 'cls') || (self === 'help' ? A.hfN > 1 : A.hfBusy)
+      || Object.keys(A.msaving).some(function (k) { return A.msaving[k] && self !== 'm-' + k; })) return '保存中…';
+    return Object.keys(A.dirty).some(function (d) { return !A.conflict[d]; }) || n(A.pq) || n(A.wq) || n(A.yq) || n(A.mdirty) || A.hcDirty ? '保存を待っています…' : '';
+  }
+  /** 右上の保存の表示。「✓ 自動保存」は、ほかの保存も全部終わっているときだけ出す（0.6.2。月の表の保存の途中に、先に「済み」と出ていた） */
+  function setSave(kind, text, self) { var s = $('save'), left = kind === 'ok' ? saveLeft(self) : ''; if (left) { kind = 'busy'; text = left; } clear(s); s.className = 'savest ' + (kind || ''); s.title = text || ''; if (kind === 'busy') s.appendChild(h('span', { class: 'spin' })); s.appendChild(document.createTextNode(text || '')); }
   function scheduleSave() { clearTimeout(A.saveTimer); setSave('busy', '保存を待っています…'); A.saveTimer = setTimeout(flush, SAVE_WAIT); }
   async function flush(opt) {
     clearTimeout(A.saveTimer); A.saveTimer = 0;
     if (A.saving || !A.W) return;
     if (D && D.on && !(opt && opt.keepalive)) { A.saveTimer = setTimeout(flush, 300); return; }   // ドラッグ中は窓口に行かない（離してから送る）
     var ds = Object.keys(A.dirty).map(Number).filter(function (d) { return !A.conflict[d]; });
-    if (!ds.length) { if (!Object.keys(A.dirty).length && !Object.keys(A.mdirty).length && !A.saving) { var s0 = $('save'); if (/待って|保存中/.test(s0.textContent)) setSave('ok', '✓ 自動保存 ' + nowHm()); } return; }
+    if (!ds.length) { if (!Object.keys(A.dirty).length && !Object.keys(A.mdirty).length && !A.saving) { var s0 = $('save'); if (/待って|保存中/.test(s0.textContent)) setSave('ok', '✓ 自動保存 ' + nowHm(), 'day'); } return; }
     var W = A.W, code = A.code, week = A.week;   // 送る時の店と週を、ここで決める（送っている間に週を替えても正しい行へ）
     var body = { store: code, week: week, opId: rid('s'), days: ds.map(function (d) { return { d: d, ver: W.ver[d], bars: W.days[d] }; }) };
     ds.forEach(function (d) { delete A.dirty[d]; });
@@ -3148,7 +3156,7 @@
       r.saved.forEach(function (d) { W.ver[d] = r.ver[d]; });
       (r.conflicts || []).forEach(function (c) { if (A.W === W) A.conflict[c.d] = c; else { W.days[c.d] = c.bars; W.ver[c.d] = c.ver; } });
       if ((r.conflicts || []).length) renderNotice();
-      setSave('ok', '✓ 自動保存 ' + nowHm());
+      setSave('ok', '✓ 自動保存 ' + nowHm(), 'day');
       mark('保存', performance.now() - t0);
     } catch (e) {
       ds.forEach(function (d) { if (A.W === W) A.dirty[d] = true; });
@@ -3229,7 +3237,7 @@
         return;
       }
       m.ver = r.ver; delete m.saved;
-      setSave('ok', '✓ 自動保存 ' + nowHm());
+      setSave('ok', '✓ 自動保存 ' + nowHm(), 'm-' + kind);
       mark('マスターの保存', performance.now() - t0);
     } catch (e) {
       A.mdirty[kind] = errEl; $(errEl).textContent = '⚠ 保存できませんでした: ' + e.message;
@@ -4020,7 +4028,7 @@
         if (op === 'set') ref.r = res.store.rows.filter(function (x) { return x.week === r.week && x.d === r.d && x.st === r.st && x.s === v.s && x.e === v.e; })[0] || r;
         if (op === 'put') ref.r = res.store.rows.filter(function (x) { return x.week === r.week && x.d === r.d && x.st === v.st && x.s === v.s; })[0] || r;
         if (A.code === code && !res.changed && !res.same) { delete A.weeks[r.week]; if (A.week === r.week && !Object.keys(A.dirty).length) loadWeek(r.week); }   // 開いている週の表も今の中身に
-        setSave('ok', '✓ 自動保存 ' + nowHm());
+        setSave('ok', '✓ 自動保存 ' + nowHm(), 'help');
         var day = C.dayLabel(r.week, r.d);
         if (res.changed) toast('見ている間に、' + name + 'が本部応援を直しました。今の中身にしました。もう一度直してください');
         else if (op === 'del' && res.removed) toast(day + ' の ' + r.n + ' を消しました', { label: '元に戻す', fn: function () { fixHelpNow(code, name, { r: { week: r.week, d: r.d } }, 'put', res.removed); } });
@@ -4116,7 +4124,7 @@
       A.help.hqcls = r.hqcls; if (A.S && A.S.hqcls) A.S.hqcls = r.hqcls;   // 週の表の区分と費用にも
       if (r.conflict) { A.hcLocal = null; A.hcTyping = false; drawHqCls(); toast('ほかの画面で区分が先に直されていました。今の中身にしました'); }
       else if (!A.hcDirty) A.hcLocal = null;
-      setSave('ok', '✓ 自動保存 ' + nowHm());
+      setSave('ok', '✓ 自動保存 ' + nowHm(), 'cls');
       drawHelpTable();   // 費用を新しい平均の時給で
       mark('区分と平均の時給を保存', performance.now() - t0);
     } catch (e) { A.hcDirty = true; setSave('err', '⚠ 保存できませんでした（入力を続けると自動でもう一度）'); $('hqclsErr').textContent = e.message; }
