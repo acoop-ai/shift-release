@@ -12,7 +12,7 @@
   'use strict';
   var CFG = window.APP_CONFIG || {};
   var C = window.ShiftCore, L = window.ShiftLogin, SN = window.SearchNorm || null;
-  var APP_BUILD = 'shift-web-0.6.0'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
+  var APP_BUILD = 'shift-web-0.6.1'; // 画面の版（ver.js と同じ字。公開のたびに上げる）
   var MIN_LEN = 2;   // 帯のいちばん短い長さ（15分×2＝30分）。端をつまむ・直す欄の時刻で、これより短くしない
   /** 左の目次のいちばん下に、画面と窓口の版（公開の後に、どの版が動いているかを見る所） */
   function showVer() { var e = document.getElementById('verLine'); if (e) e.textContent = '版 ' + APP_BUILD + (A.apiVer ? '・窓口 ' + A.apiVer : ''); }
@@ -204,7 +204,7 @@
       loading(false); showLogin(e.message);
     }
   }
-  async function logout() { await flushAll(); try { await callGAS('endSession', {}); } catch (_) { /* 札を捨てるだけでよい */ } forgetSession(); location.reload(); }
+  async function logout() { await settle(); await flushAll(); try { await callGAS('endSession', {}); } catch (_) { /* 札を捨てるだけでよい */ } forgetSession(); location.reload(); }
   $('logout').addEventListener('click', logout);
 
   if (MB && $('mbPick')) MB.picker($('mbPick'), { label: 'ハチ' });
@@ -1538,6 +1538,7 @@
     A.psaving = true; setSave('busy', '保存中…');
     var t0 = performance.now(), kept = 0, ok = true;
     try {
+      while (A.saving && !(opt && opt.keepalive)) await new Promise(function (r) { setTimeout(r, 60); });
       await flush();   // 週の表の直しを先に送る（同じ日の版がぶつからないように）
       if (!(opt && opt.keepalive)) { while (A.ysaving) await new Promise(function (r) { setTimeout(r, 60); }); await flushDays(); }   // 月の表で替えた帯も先に
       var ks = Object.keys(A.pq);
@@ -1879,14 +1880,14 @@
   /** その部門の、今月の進みぐあい（月を読んだ後だけ・まだなら null） */
   function flowInfo(k, l) {
     if (!A.mon || A.mon.code !== A.code || (A.screen === 'shift' && C.monthWeeks(A.mon.month).indexOf(A.week) < 0)) return null;
-    var on = C.dutyOn(A.ctx, k), ps = A.ctx.staff.filter(function (p) { return !p.off && deptOfP(p) === k; }), pm = planMap(A.mon), today = todayStr(), n = {}, wk = {}, has = {}, f = { ps: ps.length, left: 0, blank: 0, any: false, auto: 0, un: 0, open: 0, raw: 0, st: {} };
+    var on = C.dutyOn(A.ctx, k), ps = A.ctx.staff.filter(function (p) { return !p.off && deptOfP(p) === k; }), pm = planMap(A.mon), today = todayStr(), n = {}, wk = {}, has = {}, f = { ps: ps.length, left: 0, blank: 0, any: false, bar: false, auto: 0, un: 0, open: 0, raw: 0, st: {} };
     ps.forEach(function (p) { n[p.id] = 0; has[p.id] = {}; });
     C.monthDates(A.mon.month).forEach(function (x) {
       var W = monWeek(x.week), bs = W ? W.days[x.d] : [], on1 = {}, un = false, raw = false, fut = x.date >= today;
       if (x.week >= today) wk[x.week] = (wk[x.week] || 0) + 1;
       bs.forEach(function (b) {
         if (b.g || barDeptOf(b) !== k) return;
-        f.any = true; on1[b.st] = true; if (!fut) return;
+        f.any = f.bar = true; on1[b.st] = true; if (!fut) return;
         if (!C.isMonBar(b)) f.auto++; if (C.isPlanBar(b)) raw = true; if (on && !C.dutyAt(b, A.ctx, k)) un = true;
       });
       if (un) f.un++; if (raw) f.raw++;
@@ -1896,10 +1897,10 @@
     // 目標の日数があれば、その数と同じか。無い人は、月の中の7日そろった週（今日より先）のどれにも何か入っているか（1週だけ入れて「済み」にしない）
     var full = Object.keys(wk).filter(function (w) { return wk[w] === 7; });
     ps.forEach(function (p) { var g = goalOf(p.id); if (g === null ? !n[p.id] || full.some(function (w) { return !has[p.id][w]; }) : n[p.id] !== g) f.left++; });
-    f.n = n; f.ok = { days: f.any && !f.left, pos: on && f.any && !f.un, time: f.any && !f.raw };
+    f.n = n; f.ok = { days: f.any && !f.left, pos: on && f.bar && !f.un, time: f.any && !f.raw };
     l.forEach(function (s) {
       f.st[s.id] = s.id === 'days' ? (!f.any ? 'これから' : f.left ? 'あと ' + f.left + ' 人' : '済み')
-        : s.id === 'pos' ? (!on || !f.any ? 'これから' : f.un ? 'あと ' + f.un + ' 日' : f.open ? '空き ' + f.open + ' 日' : '済み')
+        : s.id === 'pos' ? (!on || !f.bar ? 'これから' : f.un ? 'あと ' + f.un + ' 日' : f.open ? '空き ' + f.open + ' 日' : '済み')
         : !s.week ? '自動' : f.raw ? 'あと ' + f.raw + ' 日' : 'ここが大事';
       if (!f.todo && !f.ok[s.id] && (s.week || s.id !== 'time')) f.todo = s.id;
     });
@@ -1958,6 +1959,7 @@
       if (f && on && f.un && ed) btns.push(h('button', { type: 'button', class: 'btn sm pri', id: 'flowPos', disabled: !!A.mprop, text: 'ポジションを付ける', onclick: function () { proposeMonth('pos'); } }));
       hot = !!(f && f.ok.pos);
     } else msg = l[i] && l[i].week ? 'お客さまの多い時間に合わせて、帯をずらします（赤＝足りない）' : '時刻は自動で入っています。直す日だけ、ますを押します';
+    if (A.mprop && A.mpText) msg = A.mpText;
     if (nx && (!f || f.ps)) btns.push(h('button', { type: 'button', class: 'btn sm fgo' + (hot ? ' pri' : ''), id: 'flowNext', disabled: !!A.mprop, onclick: flowNext }, '次へ: ' + nx.name + (nx.id === 'pos' && on && f && f.un ? 'を付ける' : ''), ' ▶'));
     box.appendChild(h('div', { class: 'fnx' }, h('span', { class: 'fmsg', 'aria-live': 'polite', text: msg }), btns));
     if (foc) { var nb = box.querySelector(foc); if (nb) nb.focus({ preventScroll: true }); }
@@ -2068,7 +2070,8 @@
     return n;
   }
   function monPropBusy(text) {
-    var st = $('monPropSt'), b = $('monProp'); clear(st);
+    var st = $('monPropSt'), b = $('monProp'), fm = document.querySelector('.scr:not([hidden]) .flow .fmsg'), fn = $('flowNext'); clear(st);
+    A.mpText = text || ''; if (fm && text) fm.textContent = text; if (fn && text) fn.disabled = true;   // 「次へ」のすぐ横にも、いましていることを出す（0.6.1）
     if (text) { st.appendChild(h('span', { class: 'spin' })); st.appendChild(document.createTextNode(text)); }
     b.disabled = !!text; showMonUndo();
   }
@@ -2083,7 +2086,7 @@
     var code = A.code, month = A.month, dept = A.dept, t0 = performance.now();
     A.mprop = true; monPropBusy(posOnly ? 'ポジションを付けています…' : timeOnly ? '時間を合わせています…' : '提案を作っています…');
     try {
-      await flush(); await flushPlan(); await flushWish(); await flushDays();   // 週の表・月の表・希望の直しを先に送る（同じ日の版がぶつからないように）
+      if (!(await settle())) { toast('まだ保存できていない直しがあります。右上が「自動保存」に戻ってから、もう一度押してください'); return; }   // 週の表・月の表・希望の直しを先に送り、送っている途中の物も終わるまで待つ（同じ日の版がぶつからないように）
       if (A.code !== code || A.month !== month || !A.mon) return;
       var today = todayStr(), inM = {}; C.monthDates(month).forEach(function (x) { inM[x.date] = true; });
       var ev = (A.S.masters.events && A.S.masters.events.data) || {}, pos0 = A.S.pos ? A.S.pos.data : null;
@@ -2122,7 +2125,7 @@
       var r = await callGAS('saveWeeks', { store: code, opId: rid('m'), weeks: send }), n = weeksApply(code, send, r);
       if (r.duplicate) { loadMonth(true); return; }
       var msg = posOnly ? n.saved + ' 日のポジションを付け直しました（出勤の時刻はそのまま' + (keep ? '・手で直した帯 ' + keep + ' 本もそのまま' : '') + '）。' + dutyMsg(du, true) + (n.conflicts ? 'ほかの人が先に直した ' + n.conflicts + ' 日は、その人の直しのままです。' : '')
-        : timeOnly ? n.saved + ' 日の時間を、必要な人数に合わせました（出勤日はそのまま' + (keep ? '・手で直した帯 ' + keep + ' 本もそのまま' : '') + '）。'
+        : timeOnly ? n.saved + ' 日の時間を、必要な人数に合わせました（出勤日はそのまま' + (keep ? '・手で直した帯 ' + keep + ' 本もそのまま' : '') + '）。' + (n.conflicts ? 'ほかの人が先に直した ' + n.conflicts + ' 日は、その人の直しのままです。' : '')
         : (only ? scopeName() + 'を' : '') + n.saved + ' 日、希望と契約どおりに置きました' + (keep ? '（手で直した帯 ' + keep + ' 本・今日より前の日はそのまま）' : '（今日より前の日はそのまま）') + '。' + (lp ? lp.msg : '') + dutyMsg(du) + (n.conflicts ? 'ほかの人が先に直した ' + n.conflicts + ' 日は、その人の直しのままです。' : '足りない所は週の表で赤く出ます。');
       if (n.saved) A.mundo = { code: code, month: month, op: rid('m'), weeks: prev.map(function (w) { return { week: w.week, days: w.days.filter(function (x) { return n.vers[w.week + '|' + x.d] !== undefined; }).map(function (x) { return { d: x.d, ver: n.vers[w.week + '|' + x.d], bars: x.bars }; }) }; }).filter(function (w) { return w.days.length; }) };
       toast(msg, n.saved ? { label: '元に戻す', fn: undoMonth } : null);
@@ -2141,7 +2144,7 @@
     if (!u || A.code !== u.code || A.mprop) return;
     A.mprop = true; monPropBusy('元に戻しています…');
     try {
-      await flush();
+      await settle();
       var r = await callGAS('saveWeeks', { store: u.code, opId: u.op, weeks: u.weeks }), n = weeksApply(u.code, u.weeks, r);
       if (A.mundo === u) A.mundo = null;
       if (r.duplicate) loadMonth(true);
@@ -2746,7 +2749,7 @@
     var code = A.code, month = cur.month, dept = I.dept, t0 = performance.now();
     I.busy = true; I.err = ''; renderImp();
     try {
-      await flush(); await flushPlan();
+      await settle();
       if (!A.mon || A.mon.code !== code || A.mon.month !== month) { A.month = month; A.monSel = null; A.monP = ''; await loadMonth(true); }
       if (!A.mon || A.mon.code !== code || A.mon.month !== month) throw new Error(monLabel(month) + 'の月の表を読めませんでした。もう一度押してください');
       var prev = {}; A.mon.plan.forEach(function (r) { if (r.dept === dept) prev[r.pid] = r.days; });
@@ -2778,7 +2781,7 @@
     var I = A.imp, R = I && I.res; if (!R || R.undone || I.busy) return;
     I.busy = true; renderImp();
     try {
-      await flush(); await flushPlan();
+      await settle();
       var r = await callGAS('saveMonth', { store: R.code, month: R.month, dept: R.dept, opId: rid('u'), rows: R.undo });
       planApply({ code: R.code, month: R.month, dept: R.dept }, r);
       R.undone = true;
@@ -3159,6 +3162,21 @@
     if (again) scheduleSave();
   }
   function nowHm() { var d = new Date(); return d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2); }
+  /**
+   * 送っている途中の保存が終わり、残りの直しも送り終わるまで待つ（0.6.1）。保存の前の版を下敷きにする操作（提案・時刻合わせ・戻す・取り込み）とログアウトの前に使う。
+   * flush* は、送っている途中だとすぐ戻る＝待ったことにならない（本番の保存は数秒かかる）。送れなければ false
+   */
+  async function settle() {
+    var busy = function () { return A.saving || A.psaving || A.wsaving || A.ysaving; };
+    var left = function () { return Object.keys(A.dirty).some(function (d) { return !A.conflict[d]; }) || [A.pq, A.wq, A.yq || {}].some(function (q) { return Object.keys(q).length > 0; }); };
+    for (var i = 0; i < 3; i++) {   // 待っている間に押した直しも送る
+      while (busy()) await new Promise(function (r) { setTimeout(r, 60); });
+      if (!left()) return true;
+      await flush(); await flushPlan(); await flushWish(); await flushDays();
+    }
+    while (busy()) await new Promise(function (r) { setTimeout(r, 60); });
+    return !left();
+  }
   async function flushAll() { await flush(); await flushMasters(); await flushPlan(); await flushWish(); await flushDays(); await flushHqCls(); }
   window.addEventListener('pagehide', function () { if (Object.keys(A.dirty).length) flush({ keepalive: true }); if (Object.keys(A.pq).length) flushPlan({ keepalive: true }); if (Object.keys(A.wq).length) flushWish({ keepalive: true }); if (Object.keys(A.yq || {}).length) flushDays({ keepalive: true }); });
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { flush({ keepalive: true }); flushMasters(); flushPlan({ keepalive: true }); flushWish({ keepalive: true }); } });
