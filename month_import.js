@@ -106,7 +106,7 @@
   }
   /** 本を読む → [シート]（月の表として読めた物と、読めなかった物・隠したシート） */
   function readBook(wb, today) { return sheetsOf(wb).map(function (sh) { return readSheet(wb, sh, today); }); }
-  /** ます1つの字 → { v: 出|公休|有休|'', start?: 15 分の数, ask?: 字 } */
+  /** ます1つの字 → { v: 出|◎|公休|有休|'', start?: 15 分の数, ask?: 字 } */
   function readCell(raw, rule) {
     rule = rule || {};
     if (raw === null || raw === undefined || raw === '') return { v: '出' };
@@ -120,6 +120,7 @@
     if (own(OFF_WORDS, t)) return { v: OFF_WORDS[t] };
     if (t === '無' || t === '-' || t === '－' || t === '―') return { v: '' };
     if (t === '出' || t === '出勤' || t === '○' || t === '〇') return { v: '出' };
+    if (t === '◎') return { v: '◎' };   // わけのある出勤（0.7.0）
     var tm = /^(\d{1,2})(?:[:：時](\d{2})?)?分?(?:[-~〜～ー－]\d{1,2}(?:[:：時]\d{0,2})?)?$/.exec(t);
     if (tm && Number(tm[1]) < 24 && (!tm[2] || Number(tm[2]) < 60)) {
       if (rule.num === 'mark') return { v: '出' };
@@ -153,7 +154,7 @@
       x.raw.forEach(function (raw, i) {
         var c = readCell(raw, rule), date = sheet.month + '-' + pad(i + 1);
         if (c.ask) asks[c.ask] = (asks[c.ask] || 0) + 1;
-        if (c.v === '出') work++;
+        if (c.v === '出' || c.v === '◎') work++;
         cells.push({ date: date, raw: raw, v: c.v, start: c.start, ask: c.ask });
       });
       if (m.pid) { if (used[m.pid] && dup.indexOf(m.pid) < 0) dup.push(m.pid); used[m.pid] = true; }

@@ -938,4 +938,41 @@ table.mtab input.goal::placeholder{color:#64748b;}
 table.mtab input.goal.bad,.dtime.bad{border-color:var(--short);background:#fff5f5;}
 .dtime{width:9em;min-height:32px;border:1px solid var(--line);border-radius:6px;font:inherit;padding:3px 8px;}
 table.dayt{width:100%;}
-table.dayt .mc{min-width:28px;} table.dayt thead th.dd{min-width:29px;} table.dayt td.num{padding:2px 4px;} table.dayt th.stick{max-width:9em;}
+table.dayt .mc{min-width:26px;} table.dayt thead th.dd{min-width:28px;} table.dayt td.num{padding:2px 4px;} table.dayt th.stick{max-width:9em;}
+
+/* 0.7.0 出勤の印（○・空欄・◎）: 空欄＝出勤（白）・◎＝青い字とわけ・薄い公＝提案が休みにした日・しま＝まだ決めていない日 */
+table.dayt td.w .mc b{font-size:15px;}
+table.dayt td.wsp .mc b{font-weight:700;color:#0b3d75;font-size:15px;line-height:1.05;}
+table.dayt .mc i.mm{font-size:11px;line-height:1.1;color:#0b3d75;white-space:nowrap;}
+table.mtab .mc.sp{position:relative;}
+table.mtab .mc.sp::after{content:"◎";position:absolute;right:1px;top:0;font-size:10px;font-weight:700;color:#0b3d75;}
+table.dayt td.pth .mc{background:#f1f5f9;} table.dayt td.pth .mc b{font-size:13px;font-weight:400;color:#5b6779;}
+table.dayt td.un .mc{background:repeating-linear-gradient(45deg,#fff 0 5px,#e2e8f0 5px 9px);}
+.nyet{display:inline-block;min-height:28px;padding:1px 3px;border:1px solid #ea580c;border-radius:6px;background:#fff7ed;color:#7c2d12;font:inherit;font-size:13px;font-weight:700;white-space:nowrap;}
+button.nyet{cursor:pointer;} button.nyet:hover{background:#ffedd5;} span.nyet{border-color:transparent;background:none;padding:0;}
+.pw{--pw-line:var(--accent);--pw-fg:var(--fg);}
+.memot{display:block;margin:0 0 6px;}
+.memob{display:flex;flex-direction:column;gap:8px;} .pled .memob{flex-basis:100%;}
+.memob label{display:flex;align-items:center;gap:8px;font-weight:700;white-space:nowrap;}
+input.memo{width:15em;max-width:60vw;min-height:34px;border:1px solid var(--line);border-radius:6px;font:inherit;font-size:15px;padding:3px 8px;}
+.memoc{display:flex;flex-wrap:wrap;gap:6px;max-width:360px;}
+/* 0.7.0 採算の見込み: 青＝黒字・赤＝赤字（字でも書く）。左に結論・右に人数の目盛り・くわしくは釦の横の小窓 */
+.plb{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;width:fit-content;max-width:100%;margin:0 0 8px;padding:6px 12px;border:1px solid var(--line);border-left:6px solid #94a3b8;border-radius:10px;background:#fff;font-size:16px;color:#1e293b;}
+.plb[hidden]{display:none;}
+.plb.ok{border-left-color:var(--over);} .plb.ng{border-left-color:var(--short);}
+.plb .plt{font-size:14px;color:#475569;font-weight:700;white-space:nowrap;} .plb .plt small{display:block;font-size:12.5px;font-weight:400;} .plm{display:flex;flex-direction:column;gap:2px;min-width:390px;}
+.plb .plq{color:#475569;font-size:14.5px;}
+.plm b{font-size:18px;} .plm .pls{margin-right:8px;} .plb.ok .pls{color:var(--over);} .plb.ng .pls{color:var(--short);}
+.plx{display:inline-flex;gap:4px;padding-top:12px;}
+.plc{position:relative;display:inline-flex;flex-direction:column;align-items:center;min-width:60px;padding:3px 7px;border-radius:8px;line-height:1.25;border:1px solid transparent;}
+.plc b{font-size:16px;} .plc small{font-size:13px;white-space:nowrap;}
+.plc.ok{background:var(--overBg);color:#0b3d75;} .plc.ng{background:#fdecec;color:#8f1d1d;}
+.plc.now{border:2px solid currentColor;padding:2px 6px;}
+.plc i{position:absolute;top:-15px;left:50%;transform:translateX(-50%);font-style:normal;font-size:12px;font-weight:700;line-height:1;padding:2px 6px;border-radius:6px;background:#0f172a;color:#fff;white-space:nowrap;}
+.pld{display:inline-flex;align-items:baseline;gap:6px;min-height:36px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;font-size:14.5px;color:#1e293b;cursor:pointer;white-space:nowrap;}
+.pld:hover{border-color:var(--accent);} .pld small{font-weight:700;font-size:13px;} .pld.ok small{color:var(--over);} .pld.ng{background:#fdecec;border-color:#e3a3a3;} .pld.ng small{color:#8f1d1d;}
+table.plw{border-collapse:collapse;font-size:14.5px;} table.plw th,table.plw td{padding:3px 8px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap;} table.plw th:first-child{text-align:left;font-weight:400;} table.plw thead th{font-weight:700;border-bottom:2px solid var(--line);} table.plw thead th:first-child{font-weight:700;}
+table.plw tr.ps th{font-weight:700;color:#475569;font-size:13.5px;padding-top:9px;} table.plw tr.pk th,table.plw tr.pk td{font-weight:700;} table.plw tr.pok td{color:var(--over);font-weight:700;} table.plw tr.png td{color:var(--short);font-weight:700;}
+.pln{margin:8px 0 0;font-size:13px;color:#475569;max-width:400px;}
+@media (max-width:480px){table.plw{font-size:13.5px;} table.plw th,table.plw td{padding:3px 4px;}}
+@media (max-width:760px){.plm{min-width:0;}.plx{overflow-x:auto;max-width:100%;} .plb{padding:6px 9px;}}
